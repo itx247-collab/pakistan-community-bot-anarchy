@@ -1029,6 +1029,13 @@ try {
 // MAIN POLLING LOOP
 // --------------------------------------------------
 
+let after = ''
+
+// Restore the last saved cursor after restart.
+if (existsSync(CURSOR_FILE)) {
+  after = readFileSync(CURSOR_FILE, 'utf8').trim()
+}
+
 console.log('Noor polling started.')
 
 for (;;) {
@@ -1044,6 +1051,13 @@ for (;;) {
     if (error.code === 'invalid_cursor') {
       console.warn('Invalid cursor. Resetting cursor.')
       after = ''
+
+      try {
+        writeFileSync(CURSOR_FILE, '')
+      } catch (saveError) {
+        console.error('Could not reset cursor:', saveError.message)
+      }
+
       continue
     }
 
@@ -1076,17 +1090,15 @@ for (;;) {
 
     try {
       await handle(ev)
-
     } catch (error) {
       logEventError(ev, error)
 
-      // Do not get stuck replaying the same failing event.
-      // The event failure is logged; polling continues.
+      // Continue polling even if one event fails.
     } finally {
       activeEventId = null
       activeSendIndex = 0
     }
-    }
+  }
 
   // Save cursor after processing the page.
   if (page.cursor) {
