@@ -53,7 +53,47 @@ createServer(async (req, res) => {
     return res.end('Bad request')
   }
 
-  if (url.pathname === '/bot-id' && req.method === 'GET') {
+    if (url.pathname === '/check-tools' && req.method === 'GET') {
+    const lookupKey = process.env.BOT_ID_LOOKUP_KEY
+    const suppliedKey = url.searchParams.get('key')
+
+    if (!lookupKey || suppliedKey !== lookupKey) {
+      res.writeHead(403)
+      return res.end('Forbidden')
+    }
+
+    const check = command => new Promise(resolve => {
+      const child = spawn(command, ['--version'])
+      let output = ''
+
+      child.stdout.on('data', data => {
+        output += data.toString()
+      })
+
+      child.stderr.on('data', data => {
+        output += data.toString()
+      })
+
+      child.on('error', error => {
+        resolve(`ERROR: ${error.message}`)
+      })
+
+      child.on('close', code => {
+        resolve(code === 0 ? output.trim() : `FAILED: ${output.trim()}`)
+      })
+    })
+
+    const results = {
+      ytDlp: await check('yt-dlp'),
+      ffmpeg: await check('ffmpeg')
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'application/json'
+    })
+
+    return res.end(JSON.stringify(results, null, 2))
+    }
     const lookupKey = process.env.BOT_ID_LOOKUP_KEY
     const suppliedKey = url.searchParams.get('key')
 
