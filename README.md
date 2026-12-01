@@ -1,18 +1,35 @@
 🇵🇰 Anarchy Community Bot
 
-A multifunctional community bot built for Anarchy communities using the Anarchy Bot API.
+A multifunctional community bot built using the official Anarchy Community Bot API.
 
 ✨ Features
 
-- Automatic welcome messages
-- Ping and dice commands
-- Coin flip
-- Interactive polls
+- Automatic welcome messages when added to a chat
+- Ping command with interactive button
+- Dice rolling
+- Coin flipping
+- Interactive Yes/No polls
 - Staff-only poll closing
 - Live room listing
 - Join and leave live rooms
 - Music playback in live rooms
 - English and Spanish language support
+
+🤖 Commands
+
+Command| Description
+"!help"| Show available commands
+"!ping"| Check bot response
+"!dice"| Roll a dice
+"!coin"| Flip a coin
+"!poll <question>"| Create a poll
+"!close"| Close a poll (staff only)
+"!rooms"| List live rooms
+"!join"| Join a live room
+"!leave"| Leave a live room
+"!tracks"| List available music
+"!play <track>"| Play a music track
+"!stop"| Stop music
 
 📋 Requirements
 
@@ -22,45 +39,27 @@ A multifunctional community bot built for Anarchy communities using the Anarchy 
 
 ⚙️ Installation
 
-1. Clone or download this repository.
-2. Install dependencies:
+Install dependencies:
 
 npm install
 
-3. Configure your environment variables.
-4. Start the bot:
+Start the bot:
 
 npm start
 
 🔑 Environment Variables
 
 Variable| Description
-BOT_TOKEN| Your bot authentication token
-BOT_LANG| Bot language ("en" or "es")
+BOT_TOKEN| Community Bot authentication token
+BOT_LANG| Bot language: en or es
 MUSIC_DIR| Music folder location
 PORT| Health-check server port
 
-Keep your bot token private. Never upload it to GitHub.
-
-🤖 Commands
-
-Command| Function
-!help| Show commands
-!ping| Check bot response
-!dice| Roll a dice
-!coin| Flip a coin
-!poll| Create a poll
-!close| Close a poll (staff only)
-!rooms| List live rooms
-!join| Join a live room
-!leave| Leave a live room
-!tracks| List music
-!play| Play a music track
-!stop| Stop music
+Never publish your actual bot token or private credentials.
 
 🎵 Music Setup
 
-Place supported audio files inside the "music" folder.
+Place supported audio files in the "music" folder.
 
 Supported formats:
 
@@ -71,25 +70,32 @@ Supported formats:
 - FLAC
 - M4A
 
-Music playback requires FFmpeg.
-
-🚀 Deployment
-
-This bot can run on a Node.js hosting service.
-
-Recommended settings:
-
-- Build command: "npm install"
-- Start command: "npm start"
-- Node.js: 20+
-
-Add "BOT_TOKEN" through your hosting provider's environment settings.
+FFmpeg must be installed and available on PATH.
 
 📡 Event Handling
 
-This bot uses long polling to receive events.
+This bot uses Anarchy long polling.
 
-Important: Webhook mode must be disabled for this bot.
+Webhook mode must be disabled.
+
+The bot receives commands, mentions and replies by default. Reading all chat messages requires the additional permission granted by the Agent.
+
+🚀 Deployment
+
+The repository includes Docker and Render configuration.
+
+Recommended deployment:
+
+- Build: Docker
+- Start: "npm start"
+- Health endpoint: "/health"
+- Environment variable: "BOT_TOKEN"
+
+🎧 Live Room Limitations
+
+The bot can publish microphone audio in live rooms.
+
+It cannot hear participants or publish screen sharing or video.
 
 📜 License
 
