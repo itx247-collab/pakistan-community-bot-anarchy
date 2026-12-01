@@ -14,18 +14,80 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 
-// Health endpoint for Render
-createServer((req, res) => {
+
+// Health endpoint and temporary protected Bot ID lookup
+createServer(async (req, res) => {
   if (req.url === '/' || req.url === '/health') {
     res.writeHead(200, {
       'Content-Type': 'text/plain'
     })
-    res.end('ok')
-  } else {
-    res.writeHead(404)
-    res.end('not found')
+    return res.end('ok')
   }
+
+  const url = new URL(
+    req.url,
+    `http://${req.headers.host}`
+  )
+
+  if (url.pathname === '/bot-id' && req.method === 'GET') {
+    const lookupKey = process.env.BOT_ID_LOOKUP_KEY
+    const suppliedKey = url.searchParams.get('key')
+    const token = process.env.BOT_TOKEN
+
+    if (!lookupKey || !suppliedKey || suppliedKey !== lookupKey) {
+      res.writeHead(403)
+      return res.end('Forbidden')
+    }
+
+    if (!token) {
+      res.writeHead(500)
+      return res.end('BOT_TOKEN is missing')
+    }
+
+    try {
+      const response = await fetch(
+        'https://api.anarchyapps.org/bot-api/v1/me',
+        {
+          headers: {
+            Authorization: `Bot ${token}`
+          }
+        }
+      )
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        res.writeHead(response.status)
+        return res.end('Anarchy API request failed')
+      }
+
+      const botId =
+        data.bot?.botId ??
+        data.bot?.id ??
+        data.botId ??
+        data.id ??
+        null
+
+      res.writeHead(200, {
+        'Content-Type': 'application/json'
+      })
+
+      return res.end(JSON.stringify({
+        botId,
+        botProfile: data.bot ?? null
+      }, null, 2))
+
+    } catch (error) {
+      res.writeHead(500)
+      return res.end('Could not retrieve bot ID')
+    }
+  }
+
+  res.writeHead(404)
+  res.end('not found')
+
 }).listen(Number(process.env.PORT) || 3000)
+
 
 const BASE = 'https://api.anarchyapps.org/bot-api/v1'
 const TOKEN = process.env.BOT_TOKEN
