@@ -385,72 +385,107 @@ let lk
 // --------------------------------------------------
 
 function resolveOnlineTrack(query) {
-  return new Promise((resolve, reject) => {
-    const args = [
-      '--no-warnings',
-      '--no-playlist',
-      '--format',
-      'bestaudio',
-      '--dump-single-json',
-      '--js-runtimes',
-      'node',
-      `ytsearch1:${query}`
-    ]
 
-    const process = spawn('yt-dlp', args, {
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
+async function resolveOnlineTrack(query) {
+  function runYtDlp(args) {
+    return new Promise((resolve, reject) => {
+      const child = spawn('yt-dlp', args, {
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
 
-    let stdout = ''
-    let stderr = ''
+      let stdout = ''
+      let stderr = ''
 
-    process.stdout.on('data', chunk => {
-      stdout += chunk.toString()
-    })
+      child.stdout.on('data', chunk => {
+        stdout += chunk.toString()
+      })
 
-    process.stderr.on('data', chunk => {
-      stderr += chunk.toString()
-    })
+      child.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+      })
 
-    process.on('error', error => {
-      reject(new Error(`Could not start yt-dlp: ${error.message}`))
-    })
+      child.on('error', error => {
+        reject(error)
+      })
 
-    process.on('close', code => {
-      if (code !== 0 || !stdout.trim()) {
-        return reject(
-          new Error(stderr.slice(0, 1000) || 'Online search failed')
-        )
-      }
-
-      try {
-        const info = JSON.parse(stdout)
-        const track = info.entries?.[0] ?? info
-
-        const audioFormat = track.formats?.find(
-          format =>
-            format.acodec &&
-            format.acodec !== 'none' &&
-            format.url
-        )
-
-        const streamUrl = track.url || audioFormat?.url
-
-        if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) {
-          throw new Error('No playable audio stream was returned')
+      child.on('close', code => {
+        if (code !== 0 || !stdout.trim()) {
+          reject(new Error(
+            stderr.slice(0, 1500) || 'Search failed'
+          ))
+          return
         }
 
-        resolve({
-          title: track.title || query,
-          url: streamUrl,
-          webpageUrl: track.webpage_url || ''
-        })
-
-      } catch (error) {
-        reject(error)
-      }
+        resolve(stdout.trim())
+      })
     })
-  })
+  }
+
+  const sources = [
+    `ytsearch1:${query}`,
+    `scsearch1:${query}`
+  ]
+
+  let lastError
+
+  for (const source of sources) {
+    try {
+      console.log('Searching music source:', source.split(':')[0])
+
+      const searchResult = await runYtDlp([
+        '--no-warnings',
+        '--no-playlist',
+        '--flat-playlist',
+        '--dump-single-json',
+        source
+      ])
+
+      const info = JSON.parse(searchResult)
+      const track = info.entries?.[0] ?? info
+
+      const webpageUrl = track.webpage_url || track.url
+
+      if (!webpageUrl) {
+        throw new Error('No song result found')
+      }
+
+      const streamResult = await runYtDlp([
+        '--no-warnings',
+        '--no-playlist',
+        '-f',
+        'bestaudio',
+        '-g',
+        webpageUrl
+      ])
+
+      const streamUrl = streamResult
+        .split('\n')[0]
+        .trim()
+
+      if (!/^https?:\/\//i.test(streamUrl)) {
+        throw new Error('No valid audio stream')
+      }
+
+      console.log('Song found:', track.title || query)
+
+      return {
+        title: track.title || query,
+        url: streamUrl,
+        webpageUrl
+      }
+
+    } catch (error) {
+      lastError = error
+      console.warn(
+        `Music source failed (${source.split(':')[0]}):`,
+        error.message
+      )
+    }
+  }
+
+  throw new Error(
+    lastError?.message || 'No music source found the song'
+  )
 }
 
 // --------------------------------------------------
