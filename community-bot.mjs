@@ -35,7 +35,9 @@ const sleep = ms =>
   new Promise(resolve => setTimeout(resolve, ms))
 
 // --------------------------------------------------
-// HEALTH CHECK + PROTECTED BOT ID
+
+// --------------------------------------------------
+// HEALTH CHECK + PROTECTED BOT ID + TOOL CHECK
 // --------------------------------------------------
 
 createServer(async (req, res) => {
@@ -53,10 +55,13 @@ createServer(async (req, res) => {
     return res.end('Bad request')
   }
 
-    if (url.pathname === '/check-tools' && req.method === 'GET') {
-    const lookupKey = process.env.BOT_ID_LOOKUP_KEY
-    const suppliedKey = url.searchParams.get('key')
+  const lookupKey = process.env.BOT_ID_LOOKUP_KEY
+  const suppliedKey = url.searchParams.get('key')
 
+  if (
+    url.pathname === '/check-tools' &&
+    req.method === 'GET'
+  ) {
     if (!lookupKey || suppliedKey !== lookupKey) {
       res.writeHead(403)
       return res.end('Forbidden')
@@ -79,7 +84,11 @@ createServer(async (req, res) => {
       })
 
       child.on('close', code => {
-        resolve(code === 0 ? output.trim() : `FAILED: ${output.trim()}`)
+        resolve(
+          code === 0
+            ? output.trim()
+            : `FAILED: ${output.trim()}`
+        )
       })
     })
 
@@ -93,10 +102,12 @@ createServer(async (req, res) => {
     })
 
     return res.end(JSON.stringify(results, null, 2))
-    }
-    const lookupKey = process.env.BOT_ID_LOOKUP_KEY
-    const suppliedKey = url.searchParams.get('key')
+  }
 
+  if (
+    url.pathname === '/bot-id' &&
+    req.method === 'GET'
+  ) {
     if (!lookupKey || suppliedKey !== lookupKey) {
       res.writeHead(403)
       return res.end('Forbidden')
@@ -104,7 +115,9 @@ createServer(async (req, res) => {
 
     try {
       const response = await fetch(`${BASE}/me`, {
-        headers: { Authorization: `Bot ${TOKEN}` }
+        headers: {
+          Authorization: `Bot ${TOKEN}`
+        }
       })
 
       const data = await response.json().catch(() => ({}))
@@ -121,7 +134,9 @@ createServer(async (req, res) => {
         data.id ??
         null
 
-      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.writeHead(200, {
+        'Content-Type': 'application/json'
+      })
 
       return res.end(JSON.stringify({
         botId,
@@ -136,7 +151,7 @@ createServer(async (req, res) => {
   }
 
   res.writeHead(404)
-  res.end('Not found')
+  return res.end('Not found')
 
 }).listen(PORT, '0.0.0.0', () => {
   console.log(`Health server listening on port ${PORT}`)
