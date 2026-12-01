@@ -68,7 +68,8 @@ createServer(async (req, res) => {
     }
 
     const check = command => new Promise(resolve => {
-      const child = spawn(command, ['--version'])
+      const args = command === 'ffmpeg' ? ['-version'] : ['--version']
+const child = spawn(command, args)
       let output = ''
 
       child.stdout.on('data', data => {
