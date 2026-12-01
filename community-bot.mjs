@@ -384,8 +384,6 @@ let lk
 // ONLINE SONG SEARCH
 // --------------------------------------------------
 
-function resolveOnlineTrack(query) {
-
 async function resolveOnlineTrack(query) {
   function runYtDlp(args) {
     return new Promise((resolve, reject) => {
