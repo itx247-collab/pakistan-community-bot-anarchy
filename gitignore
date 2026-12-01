@@ -1,34 +1,25 @@
-Dependencies
-
+# Dependencies
 node_modules/
 
-Environment variables and secrets
-
+# Secrets
 .env
 .env.*
 !.env.example
 
-Bot polling state
-
+# Polling state
 cursor.txt
 
-Logs
-
+# Logs
 logs/
-.log
-npm-debug.log
+*.log
+npm-debug.log*
 
-Operating system files
-
+# OS/editor files
 .DS_Store
 Thumbs.db
-
-Editor files
-
 .vscode/
 .idea/
 
-Temporary files
-
+# Temporary files
 tmp/
 temp/
