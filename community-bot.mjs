@@ -270,12 +270,27 @@ const rooms = new Map()
 
 let lk
 
-const listTracks = () =>
-  existsSync(MUSIC_DIR)
-    ? readdirSync(MUSIC_DIR)
-        .filter(f => /\.(mp3|ogg|opus|wav|flac|m4a)$/i.test(f))
-        .sort()
-    : []
+const listTracks = () => {
+  try {
+    if (!existsSync(MUSIC_DIR)) return []
+
+    const files = readdirSync(MUSIC_DIR, {
+      withFileTypes: true
+    })
+
+    return files
+      .filter(f =>
+        f.isFile() &&
+        /\.(mp3|ogg|opus|wav|flac|m4a)$/i.test(f.name)
+      )
+      .map(f => f.name)
+      .sort()
+
+  } catch (error) {
+    console.error('Music folder error:', error)
+    return []
+  }
+}
 
 // Join live room
 async function joinRoom(threadId) {
