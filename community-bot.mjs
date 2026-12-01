@@ -2,16 +2,15 @@
 // Noor — Anarchy Community Bot
 // Node.js 20+
 // Long polling — webhook must remain empty.
+// Online music search and streaming through yt-dlp + FFmpeg.
 
 import {
   existsSync,
-  readdirSync,
   readFileSync,
   writeFileSync
 } from 'node:fs'
 
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 
@@ -24,14 +23,12 @@ const TOKEN = process.env.BOT_TOKEN
 const LANG = process.env.BOT_LANG === 'es' ? 'es' : 'en'
 const PORT = Number(process.env.PORT) || 3000
 const CURSOR_FILE = 'cursor.txt'
-const MUSIC_DIR = process.env.MUSIC_DIR || './music'
 
 if (!TOKEN) {
   console.error('ERROR: Set BOT_TOKEN in Render environment variables.')
   process.exit(1)
 }
 
-// Agent, leader and curator
 const STAFF = new Set([100, 101, 102])
 
 const sleep = ms =>
@@ -43,9 +40,7 @@ const sleep = ms =>
 
 createServer(async (req, res) => {
   if (req.url === '/' || req.url === '/health') {
-    res.writeHead(200, {
-      'Content-Type': 'text/plain'
-    })
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
     return res.end('Noor is online')
   }
 
@@ -69,9 +64,7 @@ createServer(async (req, res) => {
 
     try {
       const response = await fetch(`${BASE}/me`, {
-        headers: {
-          Authorization: `Bot ${TOKEN}`
-        }
+        headers: { Authorization: `Bot ${TOKEN}` }
       })
 
       const data = await response.json().catch(() => ({}))
@@ -88,9 +81,7 @@ createServer(async (req, res) => {
         data.id ??
         null
 
-      res.writeHead(200, {
-        'Content-Type': 'application/json'
-      })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
 
       return res.end(JSON.stringify({
         botId,
@@ -119,7 +110,7 @@ const translations = {
   en: {
     status: 'Type !help',
     hello: t => `Hi ${t}! Type !help to see what I can do.`,
-    help: 'Commands: !help, !ping, !dice, !coin, !poll <question>, !close, !rooms, !join, !leave, !tracks, !play <track>, !stop',
+    help: 'Commands: !help, !ping, !dice, !coin, !poll <question>, !close, !rooms, !join, !leave, !play <song>, !skip, !stop, !queue',
     pong: 'pong',
     again: 'Again',
     pongTo: n => `pong, ${n}`,
@@ -134,22 +125,27 @@ const translations = {
     noRooms: 'No live rooms right now.',
     rooms: 'Live rooms',
     someone: 'someone',
-    joined: 'Joined the room. Use !play <track> or !tracks.',
+    joined: 'Joined the room. Use !play <song> to play music.',
     joinFail: c => `Could not join (${c}). Use !join inside a live room.`,
     notInRoom: 'I am not in this room. Use !join here first.',
     notReady: 'Still getting permission to speak. Try again shortly.',
-    noTracks: 'No tracks found. Put audio files in the music folder.',
-    tracks: 'Tracks',
-    noTrack: 'Track not found. See !tracks.',
-    playing: n => `▶️ Playing: ${n}`,
-    stopped: '⏹️ Stopped.',
+    needSong: 'Usage: !play <song name>',
+    searching: n => `🔎 Searching online for: ${n}`,
+    playing: n => `▶️ Now playing: ${n}`,
+    queued: n => `➕ Added to queue: ${n}`,
+    queueEmpty: 'The music queue is empty.',
+    queueTitle: '🎵 Music queue',
+    skipped: '⏭️ Skipped.',
+    stopped: '⏹️ Music stopped and queue cleared.',
+    searchFail: 'Could not find that song. Try another search.',
+    streamFail: 'Could not play this stream. Please try another song.',
     left: 'Left the room.'
   },
 
   es: {
     status: 'Escribe !help',
     hello: t => `¡Hola, ${t}! Escribe !help para ver los comandos.`,
-    help: 'Comandos: !help, !ping, !dice, !coin, !poll <pregunta>, !close, !rooms, !join, !leave, !tracks, !play <pista>, !stop',
+    help: 'Comandos: !help, !ping, !dice, !coin, !poll <pregunta>, !close, !rooms, !join, !leave, !play <canción>, !skip, !stop, !queue',
     pong: 'pong',
     again: 'Otra vez',
     pongTo: n => `pong, ${n}`,
@@ -164,15 +160,20 @@ const translations = {
     noRooms: 'No hay salas en vivo ahora.',
     rooms: 'Salas en vivo',
     someone: 'alguien',
-    joined: 'Entré a la sala. Usa !play o !tracks.',
+    joined: 'Entré a la sala. Usa !play <canción>.',
     joinFail: c => `No pude entrar (${c}). Usa !join en una sala en vivo.`,
     notInRoom: 'No estoy en esta sala. Usa !join primero.',
     notReady: 'Aún no tengo permiso para hablar. Intenta otra vez.',
-    noTracks: 'No hay pistas. Pon archivos en la carpeta music.',
-    tracks: 'Pistas',
-    noTrack: 'Pista no encontrada. Mira !tracks.',
+    needSong: 'Uso: !play <nombre de canción>',
+    searching: n => `🔎 Buscando: ${n}`,
     playing: n => `▶️ Sonando: ${n}`,
-    stopped: '⏹️ Detenido.',
+    queued: n => `➕ Añadido a la cola: ${n}`,
+    queueEmpty: 'La cola está vacía.',
+    queueTitle: '🎵 Cola de música',
+    skipped: '⏭️ Saltado.',
+    stopped: '⏹️ Música detenida.',
+    searchFail: 'No se encontró la canción.',
+    streamFail: 'No se pudo reproducir esta canción.',
     left: 'Salí de la sala.'
   }
 }
@@ -187,9 +188,7 @@ let activeEventId = null
 let activeSendIndex = 0
 
 function nextIdempotencyKey() {
-  if (!activeEventId) {
-    return randomUUID()
-  }
+  if (!activeEventId) return randomUUID()
 
   const safeId = String(activeEventId)
     .replace(/[^A-Za-z0-9_-]/g, '')
@@ -199,7 +198,7 @@ function nextIdempotencyKey() {
 }
 
 // --------------------------------------------------
-// API CLIENT WITH DIAGNOSTICS
+// API CLIENT
 // --------------------------------------------------
 
 async function api(method, path, body, extraHeaders = {}) {
@@ -230,7 +229,6 @@ async function api(method, path, body, extraHeaders = {}) {
     }
 
     const raw = await res.text()
-
     let data = {}
 
     try {
@@ -241,13 +239,7 @@ async function api(method, path, body, extraHeaders = {}) {
 
     if (res.status === 429 || res.status === 503) {
       if (attempt < 3) {
-        const delay =
-          Number(res.headers.get('retry-after')) || 2
-
-        console.warn(
-          `API retry ${attempt + 1}/4: ${request}, HTTP ${res.status}`
-        )
-
+        const delay = Number(res.headers.get('retry-after')) || 2
         await sleep(delay * 1000)
         continue
       }
@@ -274,10 +266,7 @@ async function api(method, path, body, extraHeaders = {}) {
     return data
   }
 
-  throw Object.assign(
-    new Error('Too many API retries'),
-    { request }
-  )
+  throw Object.assign(new Error('Too many API retries'), { request })
 }
 
 // --------------------------------------------------
@@ -291,21 +280,14 @@ async function send(threadId, content, options = {}) {
 
   const body = { content }
 
-  if (options.buttons) {
-    body.buttons = options.buttons
-  }
-
-  if (options.replyTo) {
-    body.replyMessageId = options.replyTo
-  }
+  if (options.buttons) body.buttons = options.buttons
+  if (options.replyTo) body.replyMessageId = options.replyTo
 
   return api(
     'POST',
     `/threads/${encodeURIComponent(threadId)}/messages`,
     body,
-    {
-      'Idempotency-Key': nextIdempotencyKey()
-    }
+    { 'Idempotency-Key': nextIdempotencyKey() }
   )
 }
 
@@ -340,29 +322,79 @@ const SAMPLE_RATE = 48000
 const FRAME = 480
 
 const rooms = new Map()
-
 let lk
 
-function listTracks() {
-  try {
-    if (!existsSync(MUSIC_DIR)) {
-      return []
-    }
+// --------------------------------------------------
+// ONLINE SONG SEARCH
+// --------------------------------------------------
 
-    return readdirSync(MUSIC_DIR, {
-      withFileTypes: true
+function resolveOnlineTrack(query) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '--no-warnings',
+      '--no-playlist',
+      '--format',
+      'bestaudio',
+      '--dump-single-json',
+      '--js-runtimes',
+      'node',
+      `ytsearch1:${query}`
+    ]
+
+    const process = spawn('yt-dlp', args, {
+      stdio: ['ignore', 'pipe', 'pipe']
     })
-      .filter(file =>
-        file.isFile() &&
-        /\.(mp3|ogg|opus|wav|flac|m4a)$/i.test(file.name)
-      )
-      .map(file => file.name)
-      .sort()
 
-  } catch (error) {
-    console.error('Music folder error:', error.message)
-    return []
-  }
+    let stdout = ''
+    let stderr = ''
+
+    process.stdout.on('data', chunk => {
+      stdout += chunk.toString()
+    })
+
+    process.stderr.on('data', chunk => {
+      stderr += chunk.toString()
+    })
+
+    process.on('error', error => {
+      reject(new Error(`Could not start yt-dlp: ${error.message}`))
+    })
+
+    process.on('close', code => {
+      if (code !== 0 || !stdout.trim()) {
+        return reject(
+          new Error(stderr.slice(0, 1000) || 'Online search failed')
+        )
+      }
+
+      try {
+        const info = JSON.parse(stdout)
+        const track = info.entries?.[0] ?? info
+
+        const audioFormat = track.formats?.find(
+          format =>
+            format.acodec &&
+            format.acodec !== 'none' &&
+            format.url
+        )
+
+        const streamUrl = track.url || audioFormat?.url
+
+        if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) {
+          throw new Error('No playable audio stream was returned')
+        }
+
+        resolve({
+          title: track.title || query,
+          url: streamUrl,
+          webpageUrl: track.webpage_url || ''
+        })
+
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
 }
 
 // --------------------------------------------------
@@ -370,9 +402,7 @@ function listTracks() {
 // --------------------------------------------------
 
 async function joinRoom(threadId) {
-  if (rooms.has(threadId)) {
-    return
-  }
+  if (rooms.has(threadId)) return
 
   lk ??= await import('@livekit/rtc-node')
 
@@ -389,11 +419,15 @@ async function joinRoom(threadId) {
 
   const entry = {
     room,
+    threadId,
     connecting: null,
     source: null,
     track: null,
     ready: false,
-    ff: null
+    ff: null,
+    queue: [],
+    current: null,
+    starting: false
   }
 
   rooms.set(threadId, entry)
@@ -423,28 +457,23 @@ async function joinRoom(threadId) {
 async function publishAudio(threadId) {
   const entry = rooms.get(threadId)
 
-  if (!entry || entry.ready) {
-    return
-  }
+  if (!entry || entry.ready) return
 
   await entry.connecting
 
-  entry.source = new lk.AudioSource(
-    SAMPLE_RATE,
-    1
-  )
+  entry.source = new lk.AudioSource(SAMPLE_RATE, 1)
 
   entry.track = lk.LocalAudioTrack.createAudioTrack(
     'music',
     entry.source
   )
 
-  const publishOptions = new lk.TrackPublishOptions()
-  publishOptions.source = lk.TrackSource.SOURCE_MICROPHONE
+  const options = new lk.TrackPublishOptions()
+  options.source = lk.TrackSource.SOURCE_MICROPHONE
 
   await entry.room.localParticipant.publishTrack(
     entry.track,
-    publishOptions
+    options
   )
 
   entry.ready = true
@@ -453,88 +482,57 @@ async function publishAudio(threadId) {
 }
 
 // --------------------------------------------------
-// STOP PLAYBACK
+// PLAY ONLINE STREAM
 // --------------------------------------------------
 
-function stopPlayback(entry) {
-  if (!entry) return
-
-  entry.ff?.kill()
-  entry.ff = null
-
-  entry.source?.clearQueue()
-}
-
-// --------------------------------------------------
-// LEAVE ROOM
-// --------------------------------------------------
-
-async function leaveRoom(
-  threadId,
-  { notifyServer = true } = {}
-) {
-  const entry = rooms.get(threadId)
-
-  if (!entry) {
-    return
+async function playStream(entry, track) {
+  if (!entry.ready || !entry.source) {
+    throw new Error('Audio source is not ready')
   }
-
-  rooms.delete(threadId)
-
-  stopPlayback(entry)
-
-  await entry.room.disconnect().catch(() => {})
-
-  if (notifyServer) {
-    await api(
-      'POST',
-      `/live-rooms/${encodeURIComponent(threadId)}/leave`
-    ).catch(error => {
-      console.warn('Leave room API error:', error.message)
-    })
-  }
-}
-
-// --------------------------------------------------
-// PLAY AUDIO FILE
-// --------------------------------------------------
-
-async function playFile(entry, file) {
-  stopPlayback(entry)
 
   const ff = spawn(
     'ffmpeg',
     [
-      '-v', 'error',
-      '-i', file,
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-re',
+      '-i', track.url,
+      '-vn',
       '-f', 's16le',
       '-ar', String(SAMPLE_RATE),
       '-ac', '1',
       'pipe:1'
     ],
     {
-      stdio: ['ignore', 'pipe', 'inherit']
+      stdio: ['ignore', 'pipe', 'pipe']
     }
   )
 
   entry.ff = ff
 
-  let buf = Buffer.alloc(0)
+  let stderr = ''
+  let buffer = Buffer.alloc(0)
+
+  ff.stderr.on('data', chunk => {
+    stderr += chunk.toString()
+  })
 
   try {
     for await (const chunk of ff.stdout) {
       if (entry.ff !== ff) break
 
-      buf = Buffer.concat([buf, chunk])
+      buffer = Buffer.concat([buffer, chunk])
 
-      while (buf.length >= FRAME * 2) {
+      while (buffer.length >= FRAME * 2) {
+        if (entry.ff !== ff) break
+
         const pcm = new Int16Array(FRAME)
 
         for (let i = 0; i < FRAME; i++) {
-          pcm[i] = buf.readInt16LE(i * 2)
+          pcm[i] = buffer.readInt16LE(i * 2)
         }
 
-        buf = buf.subarray(FRAME * 2)
+        buffer = buffer.subarray(FRAME * 2)
 
         await entry.source.captureFrame(
           new lk.AudioFrame(
@@ -551,33 +549,105 @@ async function playFile(entry, file) {
       await entry.source.waitForPlayout()
     }
 
-  } finally {
-    if (entry.ff === ff) {
-      entry.ff = null
+    const exitCode = await new Promise(resolve => {
+      if (ff.exitCode !== null) return resolve(ff.exitCode)
+      ff.once('close', resolve)
+    })
+
+    if (entry.ff === ff && exitCode !== 0) {
+      throw new Error(stderr.slice(0, 1000) || 'FFmpeg playback failed')
     }
 
+  } finally {
+    if (entry.ff === ff) entry.ff = null
     ff.kill()
   }
 }
 
 // --------------------------------------------------
-// FIND TRACK
+// QUEUE MANAGER
 // --------------------------------------------------
 
-function pickTrack(query = '') {
-  const files = listTracks()
-  const q = String(query).trim().toLowerCase()
+async function startNextTrack(threadId, entry) {
+  if (entry.starting || entry.ff) return
 
-  if (!q) return undefined
+  entry.starting = true
 
-  if (/^\d+$/.test(q)) {
-    return files[Number(q) - 1]
+  try {
+    while (
+      rooms.get(threadId) === entry &&
+      entry.queue.length > 0
+    ) {
+      const track = entry.queue.shift()
+      entry.current = track
+
+      entry.starting = false
+
+      await send(
+        threadId,
+        T.playing(track.title)
+      ).catch(error => {
+        console.warn('Now playing message failed:', error.message)
+      })
+
+      try {
+        await playStream(entry, track)
+      } catch (error) {
+        console.error('Online playback failed:', error.message)
+
+        await send(threadId, T.streamFail).catch(() => {})
+      }
+
+      entry.starting = true
+      entry.current = null
+    }
+
+  } finally {
+    entry.starting = false
+    entry.current = null
   }
+}
 
-  return files.find(file =>
-    file.toLowerCase().startsWith(q) ||
-    file.toLowerCase().includes(q)
-  )
+function stopPlayback(entry) {
+  if (!entry) return
+
+  entry.ff?.kill()
+  entry.ff = null
+  entry.queue = []
+  entry.current = null
+  entry.source?.clearQueue()
+}
+
+function skipPlayback(entry) {
+  if (!entry) return
+
+  entry.ff?.kill()
+  entry.ff = null
+  entry.source?.clearQueue()
+}
+
+// --------------------------------------------------
+// LEAVE ROOM
+// --------------------------------------------------
+
+async function leaveRoom(threadId, { notifyServer = true } = {}) {
+  const entry = rooms.get(threadId)
+
+  if (!entry) return
+
+  rooms.delete(threadId)
+  stopPlayback(entry)
+
+  await entry.room.disconnect().catch(() => {})
+
+  if (notifyServer) {
+    await api(
+      'POST',
+      `/live-rooms/${encodeURIComponent(threadId)}/leave`
+    ).catch(error => {
+      console.warn('Leave room API error:', error.message)
+    })
+  }
 }
 
 // --------------------------------------------------
@@ -586,7 +656,6 @@ function pickTrack(query = '') {
 
 async function onMessage(ev) {
   const cmd = ev.command
-
   if (!cmd) return
 
   const threadId = ev.threadId
@@ -597,7 +666,7 @@ async function onMessage(ev) {
   }
 
   const command = String(cmd.name || '').toLowerCase()
-  const commandText = String(cmd.text || '')
+  const commandText = String(cmd.text || '').trim()
 
   switch (command) {
 
@@ -606,19 +675,10 @@ async function onMessage(ev) {
       break
 
     case 'ping':
-      await send(
-        threadId,
-        T.pong,
-        {
-          replyTo,
-          buttons: [
-            {
-              id: 'again',
-              label: T.again
-            }
-          ]
-        }
-      )
+      await send(threadId, T.pong, {
+        replyTo,
+        buttons: [{ id: 'again', label: T.again }]
+      })
       break
 
     case 'dice':
@@ -638,7 +698,7 @@ async function onMessage(ev) {
       break
 
     case 'poll': {
-      const question = commandText.trim().slice(0, 200)
+      const question = commandText.slice(0, 200)
 
       if (!question) {
         await send(threadId, T.needQ, { replyTo })
@@ -660,7 +720,7 @@ async function onMessage(ev) {
 
       if (!messageId) {
         console.error('Poll message response:', sent)
-        throw new Error('Poll was sent but message ID was missing')
+        throw new Error('Poll message ID was missing')
       }
 
       polls.set(messageId, {
@@ -689,23 +749,13 @@ async function onMessage(ev) {
 
       const [yes, no] = tally(poll)
 
-      await edit(
-        threadId,
-        target,
-        {
-          content: T.closed(poll.question, yes, no),
-          removeButtons: true
-        }
-      ).catch(async error => {
-        if (error.code !== 'edit_window_closed') {
-          throw error
-        }
+      await edit(threadId, target, {
+        content: T.closed(poll.question, yes, no),
+        removeButtons: true
+      }).catch(async error => {
+        if (error.code !== 'edit_window_closed') throw error
 
-        await edit(
-          threadId,
-          target,
-          { removeButtons: true }
-        )
+        await edit(threadId, target, { removeButtons: true })
 
         await send(
           threadId,
@@ -736,13 +786,7 @@ async function onMessage(ev) {
     case 'join':
       try {
         await joinRoom(threadId)
-
-        await send(
-          threadId,
-          T.joined,
-          { replyTo }
-        )
-
+        await send(threadId, T.joined, { replyTo })
       } catch (error) {
         console.error('Join room failed:', error)
 
@@ -761,29 +805,10 @@ async function onMessage(ev) {
       }
 
       await leaveRoom(threadId)
-
-      await send(
-        threadId,
-        T.left,
-        { replyTo }
-      )
+      await send(threadId, T.left, { replyTo })
       break
 
-    case 'tracks': {
-      const files = listTracks()
-
-      const message = files.length
-        ? `${T.tracks}:\n` +
-          files.slice(0, 40).map(
-            (file, index) =>
-              `${index + 1}. ${file.replace(/\.[^.]+$/, '')}`
-          ).join('\n')
-        : T.noTracks
-
-      await send(threadId, message, { replyTo })
-      break
-    }
-
+    // ONLINE MUSIC SEARCH AND PLAY
     case 'play': {
       const entry = rooms.get(threadId)
 
@@ -797,25 +822,89 @@ async function onMessage(ev) {
         break
       }
 
-      const file = pickTrack(commandText)
-
-      if (!file) {
-        await send(threadId, T.noTrack, { replyTo })
+      if (!commandText) {
+        await send(threadId, T.needSong, { replyTo })
         break
       }
 
       await send(
         threadId,
-        T.playing(file.replace(/\.[^.]+$/, '')),
+        T.searching(commandText),
         { replyTo }
       )
 
-      playFile(
-        entry,
-        join(MUSIC_DIR, file)
-      ).catch(error => {
-        console.error('Playback failed:', error.message)
+      try {
+        const track = await resolveOnlineTrack(commandText)
+
+        entry.queue.push(track)
+
+        if (entry.ff || entry.starting || entry.current) {
+          await send(threadId, T.queued(track.title), { replyTo })
+        } else {
+          await send(threadId, T.playing(track.title), { replyTo })
+        }
+
+        startNextTrack(threadId, entry).catch(error => {
+          console.error('Queue playback error:', error)
+        })
+
+      } catch (error) {
+        console.error('Online song search failed:', error.message)
+        await send(threadId, T.searchFail, { replyTo })
+      }
+
+      break
+    }
+
+    case 'skip': {
+      const entry = rooms.get(threadId)
+
+      if (!entry) {
+        await send(threadId, T.notInRoom, { replyTo })
+        break
+      }
+
+      if (!entry.ff && !entry.current) {
+        await send(threadId, T.queueEmpty, { replyTo })
+        break
+      }
+
+      skipPlayback(entry)
+
+      await send(threadId, T.skipped, { replyTo })
+
+      startNextTrack(threadId, entry).catch(error => {
+        console.error('Skip playback error:', error)
       })
+
+      break
+    }
+
+    case 'queue': {
+      const entry = rooms.get(threadId)
+
+      if (!entry) {
+        await send(threadId, T.notInRoom, { replyTo })
+        break
+      }
+
+      const lines = []
+
+      if (entry.current) {
+        lines.push(`▶️ ${entry.current.title}`)
+      }
+
+      entry.queue.forEach((track, index) => {
+        lines.push(`${index + 1}. ${track.title}`)
+      })
+
+      await send(
+        threadId,
+        lines.length
+          ? `${T.queueTitle}:\n${lines.join('\n')}`
+          : T.queueEmpty,
+        { replyTo }
+      )
 
       break
     }
@@ -830,12 +919,7 @@ async function onMessage(ev) {
 
       stopPlayback(entry)
 
-      await send(
-        threadId,
-        T.stopped,
-        { replyTo }
-      )
-
+      await send(threadId, T.stopped, { replyTo })
       break
     }
 
@@ -852,10 +936,7 @@ async function onInteraction(ev) {
   const who = ev.user?.nickname ?? T.someone
 
   if (ev.buttonId === 'again') {
-    await send(
-      ev.threadId,
-      T.pongTo(who)
-    )
+    await send(ev.threadId, T.pongTo(who))
 
     await edit(
       ev.threadId,
@@ -884,16 +965,10 @@ async function onInteraction(ev) {
 
     const [yes, no] = tally(poll)
 
-    await edit(
-      ev.threadId,
-      ev.messageId,
-      {
-        content: T.poll(poll.question, yes, no)
-      }
-    ).catch(async error => {
-      if (error.code !== 'edit_window_closed') {
-        throw error
-      }
+    await edit(ev.threadId, ev.messageId, {
+      content: T.poll(poll.question, yes, no)
+    }).catch(async error => {
+      if (error.code !== 'edit_window_closed') throw error
 
       await edit(
         ev.threadId,
@@ -965,17 +1040,14 @@ async function handle(ev) {
 // --------------------------------------------------
 
 function logEventError(ev, error) {
-  console.error(
-    `EVENT FAILED: ${ev.type}`,
-    {
-      message: error.message,
-      status: error.status,
-      code: error.code,
-      field: error.field,
-      request: error.request,
-      details: error.details
-    }
-  )
+  console.error(`EVENT FAILED: ${ev.type}`, {
+    message: error.message,
+    status: error.status,
+    code: error.code,
+    field: error.field,
+    request: error.request,
+    details: error.details
+  })
 }
 
 // --------------------------------------------------
@@ -1006,23 +1078,11 @@ if (me.bot.eventsMode !== 'polling') {
   process.exit(1)
 }
 
-// Set bot status
 try {
-  await api(
-    'PATCH',
-    '/me',
-    { status: STATUS_TEXT }
-  )
-
+  await api('PATCH', '/me', { status: STATUS_TEXT })
   console.log('Bot status updated.')
-
 } catch (error) {
-  console.warn('Status update failed:', {
-    message: error.message,
-    status: error.status,
-    code: error.code,
-    details: error.details
-  })
+  console.warn('Status update failed:', error.message)
 }
 
 // --------------------------------------------------
@@ -1031,7 +1091,6 @@ try {
 
 let after = ''
 
-// Restore the last saved cursor after restart.
 if (existsSync(CURSOR_FILE)) {
   after = readFileSync(CURSOR_FILE, 'utf8').trim()
 }
@@ -1092,15 +1151,12 @@ for (;;) {
       await handle(ev)
     } catch (error) {
       logEventError(ev, error)
-
-      // Continue polling even if one event fails.
     } finally {
       activeEventId = null
       activeSendIndex = 0
     }
   }
 
-  // Save cursor after processing the page.
   if (page.cursor) {
     after = page.cursor
 
