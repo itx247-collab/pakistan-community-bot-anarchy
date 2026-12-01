@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: anarchy-community-bot
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_LANG
+        value: en
