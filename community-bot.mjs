@@ -917,10 +917,10 @@ for (;;) {
     try {
       await handle(ev)
     } catch (e) {
-      console.warn(
-        `${ev.type} failed:`,
-        e.code ?? e.message
-      )
+console.error(
+  `${ev.type} failed:`,
+  e.stack || e
+)
 
       pageFailed = true
       break
