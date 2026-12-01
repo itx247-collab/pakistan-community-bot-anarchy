@@ -1,0 +1,11 @@
+{
+  "name": "anarchy-community-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node community-bot.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
