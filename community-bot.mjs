@@ -385,6 +385,21 @@ let lk
 // --------------------------------------------------
 
 async function resolveOnlineTrack(query) {
+  const errors = []
+
+  async function getJson(url, headers = {}) {
+    const response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(20000)
+    })
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+
+    return response.json()
+  }
+
   function runYtDlp(args) {
     return new Promise((resolve, reject) => {
       const child = spawn('yt-dlp', args, {
@@ -419,72 +434,119 @@ async function resolveOnlineTrack(query) {
     })
   }
 
-  const sources = [
-    `ytsearch1:${query}`,
-    `scsearch1:${query}`
-  ]
+  function makeTrack(title, url, webpageUrl) {
+    if (!url || !/^https?:\/\//i.test(url)) {
+      throw new Error('Invalid audio stream URL')
+    }
 
-  let lastError
-
-  for (const source of sources) {
-    try {
-      console.log('Searching music source:', source.split(':')[0])
-
-      const searchResult = await runYtDlp([
-        '--no-warnings',
-        '--no-playlist',
-        '--flat-playlist',
-        '--dump-single-json',
-        source
-      ])
-
-      const info = JSON.parse(searchResult)
-      const track = info.entries?.[0] ?? info
-
-      const webpageUrl = track.webpage_url || track.url
-
-      if (!webpageUrl) {
-        throw new Error('No song result found')
-      }
-
-      const streamResult = await runYtDlp([
-        '--no-warnings',
-        '--no-playlist',
-        '-f',
-        'bestaudio',
-        '-g',
-        webpageUrl
-      ])
-
-      const streamUrl = streamResult
-        .split('\n')[0]
-        .trim()
-
-      if (!/^https?:\/\//i.test(streamUrl)) {
-        throw new Error('No valid audio stream')
-      }
-
-      console.log('Song found:', track.title || query)
-
-      return {
-        title: track.title || query,
-        url: streamUrl,
-        webpageUrl
-      }
-
-    } catch (error) {
-      lastError = error
-      console.warn(
-        `Music source failed (${source.split(':')[0]}):`,
-        error.message
-      )
+    return {
+      title: title || query,
+      url,
+      webpageUrl: webpageUrl || url
     }
   }
 
-  throw new Error(
-    lastError?.message || 'No music source found the song'
-  )
-}
+  // --------------------------------------------------
+  // 1. AUDIUS
+  // --------------------------------------------------
+
+  try {
+    console.log('Searching Audius:', query)
+
+    const searchUrl =
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&limit=5`
+
+    const search = await getJson(searchUrl, {
+      'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
+    })
+
+    const tracks = search.data || []
+
+    for (const track of tracks) {
+      if (!track.id) continue
+
+      try {
+        const streamUrl =
+          `https://api.audius.co/v1/tracks/${encodeURIComponent(track.id)}/stream`
+
+        const response = await fetch(streamUrl, {
+          headers: {
+            'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
+          },
+          signal: AbortSignal.timeout(20000)
+        })
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`)
+        }
+
+        const audioUrl = response.url
+
+        if (/^https?:\/\//i.test(audioUrl)) {
+          console.log('Audius track found:', track.title)
+
+          return makeTrack(
+            track.title || query,
+            audioUrl,
+            `https://audius.co${track.permalink || ''}`
+          )
+        }
+      } catch (error) {
+        errors.push(`Audius track: ${error.message}`)
+      }
+    }
+
+    throw new Error('No playable Audius track')
+  } catch (error) {
+    errors.push(`Audius: ${error.message}`)
+    console.warn('Audius failed:', error.message)
+  }
+
+  // --------------------------------------------------
+  // 2. JAMENDO
+  // --------------------------------------------------
+
+  try {
+    console.log('Searching Jamendo:', query)
+
+    const clientId = process.env.JAMENDO_CLIENT_ID
+
+    if (!clientId) {
+      throw new Error('JAMENDO_CLIENT_ID is missing')
+    }
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      format: 'json',
+      limit: '5',
+      search: query,
+      audioformat: 'mp32'
+    })
+
+    const search = await getJson(
+      `https://api.jamendo.com/v3.0/tracks/?${params}`
+    )
+
+    const tracks = search.results || []
+
+    for (const track of tracks) {
+      if (!track.audio) continue
+
+      console.log('Jamendo track found:', track.name)
+
+      return makeTrack(
+        track.name || query,
+        track.audio,
+        track.shareurl || track.audio
+      )
+    }
+
+    throw new Error('No playable Jamendo track')
+  } catch (error) {
+    errors.push(`Jamendo: ${error.message}`)
+    console.warn('Jamendo failed:', error.message)
+  }
+
   // --------------------------------------------------
   // 3. INTERNET ARCHIVE
   // --------------------------------------------------
@@ -594,6 +656,7 @@ async function resolveOnlineTrack(query) {
     errors.push(`Bandcamp: ${error.message}`)
     console.warn('Bandcamp failed:', error.message)
   }
+
   // --------------------------------------------------
   // 5. SOUNDCLOUD
   // --------------------------------------------------
