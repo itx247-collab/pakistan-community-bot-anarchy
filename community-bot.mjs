@@ -384,7 +384,7 @@ let lk
 // ONLINE SONG SEARCH
 // --------------------------------------------------
 
-asyncasync function resolveOnlineTrack(query) {
+async function resolveOnlineTrack(query) {
   const errors = []
   const candidates = []
   const requested = query.trim()
