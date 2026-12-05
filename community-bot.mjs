@@ -485,7 +485,233 @@ async function resolveOnlineTrack(query) {
     lastError?.message || 'No music source found the song'
   )
 }
+  // --------------------------------------------------
+  // 3. INTERNET ARCHIVE
+  // --------------------------------------------------
 
+  try {
+    console.log('Searching Internet Archive:', query)
+
+    const params = new URLSearchParams({
+      q: `mediatype:audio AND ${query}`,
+      fl: 'identifier,title',
+      rows: '5',
+      output: 'json'
+    })
+
+    const search = await getJson(
+      `https://archive.org/advancedsearch.php?${params}`
+    )
+
+    for (const item of search.response?.docs || []) {
+      try {
+        const metadata = await getJson(
+          `https://archive.org/metadata/${encodeURIComponent(item.identifier)}`
+        )
+
+        const files = metadata.files || []
+
+        const audioFile = files.find(file =>
+          /\.(mp3|ogg|wav|m4a)$/i.test(file.name || '') &&
+          Number(file.size || 0) > 10000
+        )
+
+        if (!audioFile) continue
+
+        const audioUrl =
+          `https://archive.org/download/${encodeURIComponent(item.identifier)}/` +
+          audioFile.name.split('/').map(encodeURIComponent).join('/')
+
+        console.log('Archive track found:', item.title)
+
+        return makeTrack(
+          item.title || query,
+          audioUrl,
+          `https://archive.org/details/${item.identifier}`
+        )
+      } catch (error) {
+        errors.push(`Archive item: ${error.message}`)
+      }
+    }
+
+    throw new Error('No playable Archive track')
+  } catch (error) {
+    errors.push(`Internet Archive: ${error.message}`)
+    console.warn('Internet Archive failed:', error.message)
+  }
+
+  // --------------------------------------------------
+  // 4. BANDCAMP
+  // --------------------------------------------------
+
+  try {
+    console.log('Searching Bandcamp:', query)
+
+    const searchResult = await runYtDlp([
+      '--no-warnings',
+      '--no-playlist',
+      '--flat-playlist',
+      '--dump-single-json',
+      `bandcampsearch5:${query}`
+    ])
+
+    const info = JSON.parse(searchResult)
+    const tracks = info.entries || [info]
+
+    for (const track of tracks) {
+      const webpageUrl = track.webpage_url || track.url
+
+      if (!webpageUrl) continue
+
+      try {
+        const streamResult = await runYtDlp([
+          '--no-warnings',
+          '--no-playlist',
+          '-f',
+          'bestaudio',
+          '-g',
+          webpageUrl
+        ])
+
+        const streamUrl = streamResult.split('\n')[0].trim()
+
+        if (/^https?:\/\//i.test(streamUrl)) {
+          console.log('Bandcamp track found:', track.title)
+
+          return makeTrack(
+            track.title || query,
+            streamUrl,
+            webpageUrl
+          )
+        }
+      } catch (error) {
+        errors.push(`Bandcamp track: ${error.message}`)
+      }
+    }
+
+    throw new Error('No playable Bandcamp track')
+  } catch (error) {
+    errors.push(`Bandcamp: ${error.message}`)
+    console.warn('Bandcamp failed:', error.message)
+  }
+  // --------------------------------------------------
+  // 5. SOUNDCLOUD
+  // --------------------------------------------------
+
+  try {
+    console.log('Searching SoundCloud:', query)
+
+    const searchResult = await runYtDlp([
+      '--no-warnings',
+      '--no-playlist',
+      '--flat-playlist',
+      '--dump-single-json',
+      `scsearch5:${query}`
+    ])
+
+    const info = JSON.parse(searchResult)
+    const tracks = info.entries || [info]
+
+    for (const track of tracks) {
+      const webpageUrl = track.webpage_url || track.url
+
+      if (!webpageUrl) continue
+
+      try {
+        const streamResult = await runYtDlp([
+          '--no-warnings',
+          '--no-playlist',
+          '-f',
+          'bestaudio',
+          '-g',
+          webpageUrl
+        ])
+
+        const streamUrl = streamResult.split('\n')[0].trim()
+
+        if (/^https?:\/\//i.test(streamUrl)) {
+          console.log('SoundCloud track found:', track.title)
+
+          return makeTrack(
+            track.title || query,
+            streamUrl,
+            webpageUrl
+          )
+        }
+      } catch (error) {
+        errors.push(`SoundCloud track: ${error.message}`)
+      }
+    }
+
+    throw new Error('No playable SoundCloud track')
+  } catch (error) {
+    errors.push(`SoundCloud: ${error.message}`)
+    console.warn('SoundCloud failed:', error.message)
+  }
+
+  // --------------------------------------------------
+  // 6. YOUTUBE
+  // --------------------------------------------------
+
+  try {
+    console.log('Searching YouTube:', query)
+
+    const searchResult = await runYtDlp([
+      '--no-warnings',
+      '--no-playlist',
+      '--flat-playlist',
+      '--dump-single-json',
+      `ytsearch5:${query}`
+    ])
+
+    const info = JSON.parse(searchResult)
+    const tracks = info.entries || [info]
+
+    for (const track of tracks) {
+      const webpageUrl = track.webpage_url || track.url
+
+      if (!webpageUrl) continue
+
+      try {
+        const streamResult = await runYtDlp([
+          '--no-warnings',
+          '--no-playlist',
+          '-f',
+          'bestaudio',
+          '-g',
+          webpageUrl
+        ])
+
+        const streamUrl = streamResult.split('\n')[0].trim()
+
+        if (/^https?:\/\//i.test(streamUrl)) {
+          console.log('YouTube track found:', track.title)
+
+          return makeTrack(
+            track.title || query,
+            streamUrl,
+            webpageUrl
+          )
+        }
+      } catch (error) {
+        errors.push(`YouTube track: ${error.message}`)
+      }
+    }
+
+    throw new Error('No playable YouTube track')
+  } catch (error) {
+    errors.push(`YouTube: ${error.message}`)
+    console.warn('YouTube failed:', error.message)
+  }
+
+  // --------------------------------------------------
+  // ALL SOURCES FAILED
+  // --------------------------------------------------
+
+  throw new Error(
+    errors.slice(-6).join(' | ') || 'No music source found'
+  )
+}
 // --------------------------------------------------
 // JOIN LIVE ROOM
 // --------------------------------------------------
