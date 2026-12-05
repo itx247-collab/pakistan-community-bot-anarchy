@@ -384,8 +384,142 @@ let lk
 // ONLINE SONG SEARCH
 // --------------------------------------------------
 
-async function resolveOnlineTrack(query) {
+asyncasync function resolveOnlineTrack(query) {
   const errors = []
+  const candidates = []
+  const requested = query.trim()
+
+  if (!requested) {
+    throw new Error('Please provide a song name')
+  }
+
+  // --------------------------------------------------
+  // HELPERS
+  // --------------------------------------------------
+
+  function normalize(text) {
+    return String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/&/g, ' and ')
+      .replace(/\b(feat|featuring|ft)\b/g, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+  }
+
+  function tokens(text) {
+    return normalize(text)
+      .split(/\s+/)
+      .filter(word => word.length > 1)
+  }
+
+  function similarity(a, b) {
+    a = normalize(a)
+    b = normalize(b)
+
+    if (!a || !b) return 0
+    if (a === b) return 1
+    if (a.includes(b) || b.includes(a)) return 0.92
+
+    const aa = tokens(a)
+    const bb = tokens(b)
+
+    if (!aa.length || !bb.length) return 0
+
+    const matched = aa.filter(word => bb.includes(word)).length
+
+    return matched / Math.max(aa.length, bb.length)
+  }
+
+  function scoreTrack(track) {
+    const title = track.title || ''
+    const artist = track.artist || ''
+    const combined = `${title} ${artist} ${track.album || ''}`
+
+    const queryTokens = tokens(requested)
+    const combinedTokens = tokens(combined)
+    const titleTokens = tokens(title)
+
+    if (!queryTokens.length || !titleTokens.length) {
+      return 0
+    }
+
+    const matched = queryTokens.filter(word =>
+      combinedTokens.includes(word)
+    ).length
+
+    const coverage = matched / queryTokens.length
+
+    const titleSimilarity = similarity(
+      requested,
+      `${title} ${artist}`
+    )
+
+    const titleCoverage =
+      queryTokens.filter(word => titleTokens.includes(word)).length /
+      queryTokens.length
+
+    let score =
+      coverage * 0.55 +
+      titleSimilarity * 0.25 +
+      titleCoverage * 0.20
+
+    const queryNormalized = normalize(requested)
+    const resultNormalized = normalize(combined)
+
+    if (resultNormalized.includes(queryNormalized)) {
+      score += 0.12
+    }
+
+    const variants = [
+      'remix',
+      'cover',
+      'live',
+      'slowed',
+      'speed up',
+      'sped up',
+      'nightcore',
+      'instrumental',
+      'karaoke',
+      'acoustic',
+      'tribute',
+      'reverb',
+      '8d audio',
+      'bass boosted'
+    ]
+
+    const queryHasVariant = variants.some(variant =>
+      queryNormalized.includes(normalize(variant))
+    )
+
+    if (!queryHasVariant) {
+      for (const variant of variants) {
+        if (resultNormalized.includes(normalize(variant))) {
+          score -= 0.22
+        }
+      }
+    }
+
+    return Math.max(0, Math.min(1, score))
+  }
+
+  function addCandidate(track) {
+    if (!track || !track.title) return
+
+    const score = scoreTrack(track)
+
+    candidates.push({
+      ...track,
+      score
+    })
+
+    console.log(
+      `Music candidate: ${track.title} | ` +
+      `${track.artist || 'Unknown artist'} | ` +
+      `Match: ${Math.round(score * 100)}%`
+    )
+  }
 
   async function getJson(url, headers = {}) {
     const response = await fetch(url, {
@@ -434,16 +568,23 @@ async function resolveOnlineTrack(query) {
     })
   }
 
-  function makeTrack(title, url, webpageUrl) {
-    if (!url || !/^https?:\/\//i.test(url)) {
-      throw new Error('Invalid audio stream URL')
+  async function getStreamUrl(webpageUrl) {
+    const result = await runYtDlp([
+      '--no-warnings',
+      '--no-playlist',
+      '-f',
+      'bestaudio',
+      '-g',
+      webpageUrl
+    ])
+
+    const url = result.split('\n')[0].trim()
+
+    if (!/^https?:\/\//i.test(url)) {
+      throw new Error('Invalid audio stream')
     }
 
-    return {
-      title: title || query,
-      url,
-      webpageUrl: webpageUrl || url
-    }
+    return url
   }
 
   // --------------------------------------------------
@@ -451,52 +592,28 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching Audius:', query)
+    console.log('Searching Audius:', requested)
 
-    const searchUrl =
-      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&limit=5`
+    const url =
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(requested)}&limit=10`
 
-    const search = await getJson(searchUrl, {
+    const search = await getJson(url, {
       'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
     })
 
-    const tracks = search.data || []
-
-    for (const track of tracks) {
-      if (!track.id) continue
-
-      try {
-        const streamUrl =
+    for (const track of search.data || []) {
+      addCandidate({
+        title: track.title,
+        artist: track.user?.name || '',
+        source: 'Audius',
+        webpageUrl: track.permalink
+          ? `https://audius.co${track.permalink}`
+          : `https://audius.co`
+        ,
+        directUrl:
           `https://api.audius.co/v1/tracks/${encodeURIComponent(track.id)}/stream`
-
-        const response = await fetch(streamUrl, {
-          headers: {
-            'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
-          },
-          signal: AbortSignal.timeout(20000)
-        })
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`)
-        }
-
-        const audioUrl = response.url
-
-        if (/^https?:\/\//i.test(audioUrl)) {
-          console.log('Audius track found:', track.title)
-
-          return makeTrack(
-            track.title || query,
-            audioUrl,
-            `https://audius.co${track.permalink || ''}`
-          )
-        }
-      } catch (error) {
-        errors.push(`Audius track: ${error.message}`)
-      }
+      })
     }
-
-    throw new Error('No playable Audius track')
   } catch (error) {
     errors.push(`Audius: ${error.message}`)
     console.warn('Audius failed:', error.message)
@@ -507,19 +624,19 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching Jamendo:', query)
+    console.log('Searching Jamendo:', requested)
 
     const clientId = process.env.JAMENDO_CLIENT_ID
 
     if (!clientId) {
-      throw new Error('JAMENDO_CLIENT_ID is missing')
+      throw new Error('JAMENDO_CLIENT_ID missing')
     }
 
     const params = new URLSearchParams({
       client_id: clientId,
       format: 'json',
-      limit: '5',
-      search: query,
+      limit: '10',
+      search: requested,
       audioformat: 'mp32'
     })
 
@@ -527,21 +644,16 @@ async function resolveOnlineTrack(query) {
       `https://api.jamendo.com/v3.0/tracks/?${params}`
     )
 
-    const tracks = search.results || []
-
-    for (const track of tracks) {
-      if (!track.audio) continue
-
-      console.log('Jamendo track found:', track.name)
-
-      return makeTrack(
-        track.name || query,
-        track.audio,
-        track.shareurl || track.audio
-      )
+    for (const track of search.results || []) {
+      addCandidate({
+        title: track.name,
+        artist: track.artist_name || '',
+        album: track.album_name || '',
+        source: 'Jamendo',
+        webpageUrl: track.shareurl || track.audio,
+        directUrl: track.audio
+      })
     }
-
-    throw new Error('No playable Jamendo track')
   } catch (error) {
     errors.push(`Jamendo: ${error.message}`)
     console.warn('Jamendo failed:', error.message)
@@ -552,12 +664,12 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching Internet Archive:', query)
+    console.log('Searching Internet Archive:', requested)
 
     const params = new URLSearchParams({
-      q: `mediatype:audio AND ${query}`,
+      q: `mediatype:audio AND ${requested}`,
       fl: 'identifier,title',
-      rows: '5',
+      rows: '10',
       output: 'json'
     })
 
@@ -584,22 +696,20 @@ async function resolveOnlineTrack(query) {
           `https://archive.org/download/${encodeURIComponent(item.identifier)}/` +
           audioFile.name.split('/').map(encodeURIComponent).join('/')
 
-        console.log('Archive track found:', item.title)
-
-        return makeTrack(
-          item.title || query,
-          audioUrl,
-          `https://archive.org/details/${item.identifier}`
-        )
+        addCandidate({
+          title: item.title,
+          artist: '',
+          source: 'Internet Archive',
+          webpageUrl: `https://archive.org/details/${item.identifier}`,
+          directUrl: audioUrl
+        })
       } catch (error) {
         errors.push(`Archive item: ${error.message}`)
       }
     }
-
-    throw new Error('No playable Archive track')
   } catch (error) {
-    errors.push(`Internet Archive: ${error.message}`)
-    console.warn('Internet Archive failed:', error.message)
+    errors.push(`Archive: ${error.message}`)
+    console.warn('Archive failed:', error.message)
   }
 
   // --------------------------------------------------
@@ -607,51 +717,26 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching Bandcamp:', query)
+    console.log('Searching Bandcamp:', requested)
 
-    const searchResult = await runYtDlp([
+    const result = await runYtDlp([
       '--no-warnings',
       '--no-playlist',
       '--flat-playlist',
       '--dump-single-json',
-      `bandcampsearch5:${query}`
+      `bandcampsearch10:${requested}`
     ])
 
-    const info = JSON.parse(searchResult)
-    const tracks = info.entries || [info]
+    const info = JSON.parse(result)
 
-    for (const track of tracks) {
-      const webpageUrl = track.webpage_url || track.url
-
-      if (!webpageUrl) continue
-
-      try {
-        const streamResult = await runYtDlp([
-          '--no-warnings',
-          '--no-playlist',
-          '-f',
-          'bestaudio',
-          '-g',
-          webpageUrl
-        ])
-
-        const streamUrl = streamResult.split('\n')[0].trim()
-
-        if (/^https?:\/\//i.test(streamUrl)) {
-          console.log('Bandcamp track found:', track.title)
-
-          return makeTrack(
-            track.title || query,
-            streamUrl,
-            webpageUrl
-          )
-        }
-      } catch (error) {
-        errors.push(`Bandcamp track: ${error.message}`)
-      }
+    for (const track of info.entries || [info]) {
+      addCandidate({
+        title: track.title || '',
+        artist: track.artist || track.uploader || '',
+        source: 'Bandcamp',
+        webpageUrl: track.webpage_url || track.url
+      })
     }
-
-    throw new Error('No playable Bandcamp track')
   } catch (error) {
     errors.push(`Bandcamp: ${error.message}`)
     console.warn('Bandcamp failed:', error.message)
@@ -662,51 +747,26 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching SoundCloud:', query)
+    console.log('Searching SoundCloud:', requested)
 
-    const searchResult = await runYtDlp([
+    const result = await runYtDlp([
       '--no-warnings',
       '--no-playlist',
       '--flat-playlist',
       '--dump-single-json',
-      `scsearch5:${query}`
+      `scsearch10:${requested}`
     ])
 
-    const info = JSON.parse(searchResult)
-    const tracks = info.entries || [info]
+    const info = JSON.parse(result)
 
-    for (const track of tracks) {
-      const webpageUrl = track.webpage_url || track.url
-
-      if (!webpageUrl) continue
-
-      try {
-        const streamResult = await runYtDlp([
-          '--no-warnings',
-          '--no-playlist',
-          '-f',
-          'bestaudio',
-          '-g',
-          webpageUrl
-        ])
-
-        const streamUrl = streamResult.split('\n')[0].trim()
-
-        if (/^https?:\/\//i.test(streamUrl)) {
-          console.log('SoundCloud track found:', track.title)
-
-          return makeTrack(
-            track.title || query,
-            streamUrl,
-            webpageUrl
-          )
-        }
-      } catch (error) {
-        errors.push(`SoundCloud track: ${error.message}`)
-      }
+    for (const track of info.entries || [info]) {
+      addCandidate({
+        title: track.title || '',
+        artist: track.artist || track.uploader || '',
+        source: 'SoundCloud',
+        webpageUrl: track.webpage_url || track.url
+      })
     }
-
-    throw new Error('No playable SoundCloud track')
   } catch (error) {
     errors.push(`SoundCloud: ${error.message}`)
     console.warn('SoundCloud failed:', error.message)
@@ -717,63 +777,114 @@ async function resolveOnlineTrack(query) {
   // --------------------------------------------------
 
   try {
-    console.log('Searching YouTube:', query)
+    console.log('Searching YouTube:', requested)
 
-    const searchResult = await runYtDlp([
+    const result = await runYtDlp([
       '--no-warnings',
       '--no-playlist',
       '--flat-playlist',
       '--dump-single-json',
-      `ytsearch5:${query}`
+      `ytsearch10:${requested}`
     ])
 
-    const info = JSON.parse(searchResult)
-    const tracks = info.entries || [info]
+    const info = JSON.parse(result)
 
-    for (const track of tracks) {
-      const webpageUrl = track.webpage_url || track.url
-
-      if (!webpageUrl) continue
-
-      try {
-        const streamResult = await runYtDlp([
-          '--no-warnings',
-          '--no-playlist',
-          '-f',
-          'bestaudio',
-          '-g',
-          webpageUrl
-        ])
-
-        const streamUrl = streamResult.split('\n')[0].trim()
-
-        if (/^https?:\/\//i.test(streamUrl)) {
-          console.log('YouTube track found:', track.title)
-
-          return makeTrack(
-            track.title || query,
-            streamUrl,
-            webpageUrl
-          )
-        }
-      } catch (error) {
-        errors.push(`YouTube track: ${error.message}`)
-      }
+    for (const track of info.entries || [info]) {
+      addCandidate({
+        title: track.title || '',
+        artist: track.artist || track.uploader || track.channel || '',
+        source: 'YouTube',
+        webpageUrl: track.webpage_url || track.url
+      })
     }
-
-    throw new Error('No playable YouTube track')
   } catch (error) {
     errors.push(`YouTube: ${error.message}`)
     console.warn('YouTube failed:', error.message)
   }
 
   // --------------------------------------------------
-  // ALL SOURCES FAILED
+  // MATCH AND RANK RESULTS
   // --------------------------------------------------
 
-  throw new Error(
-    errors.slice(-6).join(' | ') || 'No music source found'
+  candidates.sort((a, b) => b.score - a.score)
+
+  console.log('Music search results:', candidates.length)
+
+  for (const candidate of candidates.slice(0, 5)) {
+    console.log(
+      `Ranked: ${candidate.title} | ` +
+      `${candidate.source} | ` +
+      `${Math.round(candidate.score * 100)}%`
+    )
+  }
+
+  // Reject weak matches rather than playing wrong songs
+  const best = candidates.find(candidate =>
+    candidate.score >= 0.68
   )
+
+  if (!best) {
+    throw new Error(
+      'Could not find a close enough match for: ' + requested
+    )
+  }
+
+  console.log(
+    'Best match selected:',
+    best.title,
+    best.artist,
+    best.source,
+    Math.round(best.score * 100) + '%'
+  )
+
+  // --------------------------------------------------
+  // GET PLAYABLE STREAM
+  // --------------------------------------------------
+
+  try {
+    let streamUrl = best.directUrl
+
+    if (best.source === 'Audius' && streamUrl) {
+      const response = await fetch(streamUrl, {
+        headers: {
+          'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
+        },
+        signal: AbortSignal.timeout(20000)
+      })
+
+      if (!response.ok) {
+        throw new Error(`Audius stream HTTP ${response.status}`)
+      }
+
+      streamUrl = response.url
+    }
+
+    if (!streamUrl && best.webpageUrl) {
+      streamUrl = await getStreamUrl(best.webpageUrl)
+    }
+
+    if (!/^https?:\/\//i.test(streamUrl || '')) {
+      throw new Error('Selected result has no playable audio')
+    }
+
+    return {
+      title: best.title,
+      url: streamUrl,
+      webpageUrl: best.webpageUrl,
+      source: best.source,
+      matchScore: best.score
+    }
+  } catch (error) {
+    console.warn(
+      'Best match stream failed:',
+      best.title,
+      error.message
+    )
+
+    throw new Error(
+      `Best matching song found, but playback failed: ${error.message}`
+    )
+  }
 }
 // --------------------------------------------------
 // JOIN LIVE ROOM
