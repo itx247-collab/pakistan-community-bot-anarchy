@@ -1143,6 +1143,101 @@ async function leaveRoom(threadId, { notifyServer = true } = {}) {
 // COMMAND HANDLER
 // --------------------------------------------------
 
+
+// --------------------------------------------------
+// NOOR OPENAI AI ENGINE
+// --------------------------------------------------
+
+const aiMemory = new Map()
+const aiCooldown = new Map()
+
+async function askNoorAI(threadId, userId, question) {
+  const apiKey = process.env.OPENAI_API_KEY
+
+  if (!apiKey) {
+    throw new Error('OPENAI_API_KEY is missing')
+  }
+
+  const model = process.env.OPENAI_MODEL
+
+  if (!model) {
+    throw new Error('OPENAI_MODEL is missing')
+  }
+
+  const memoryKey = `${threadId}:${userId}`
+  const history = aiMemory.get(memoryKey) || []
+
+  const input = [
+    ...history,
+    {
+      role: 'user',
+      content: question
+    }
+  ]
+
+  const response = await fetch(
+    'https://api.openai.com/v1/responses',
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model,
+        instructions: `
+You are Noor, the friendly AI assistant of Pakistan Community.
+
+Your main language is English.
+Understand English, Urdu and Roman Urdu.
+Reply in the same language the user uses.
+
+Be friendly, intelligent, respectful and helpful.
+Answer questions naturally.
+Keep simple answers short and explain complex topics clearly.
+Never pretend to be human.
+        `,
+        input,
+        max_output_tokens: 450
+      })
+    }
+  )
+
+  const data = await response.json()
+
+  if (!response.ok) {
+    throw new Error(
+      data.error?.message || 'OpenAI request failed'
+    )
+  }
+
+  const answer = (data.output || [])
+    .flatMap(item => item.content || [])
+    .find(item => item.type === 'output_text')
+    ?.text
+
+  if (!answer) {
+    throw new Error('OpenAI returned an empty answer')
+  }
+
+  aiMemory.set(
+    memoryKey,
+    [
+      ...input,
+      {
+        role: 'assistant',
+        content: answer
+      }
+    ].slice(-8)
+  )
+
+  if (aiMemory.size > 200) {
+    aiMemory.delete(aiMemory.keys().next().value)
+  }
+
+  return answer
+}
+
 async function onMessage(ev) {
   const cmd = ev.command
   if (!cmd) return
@@ -1297,7 +1392,69 @@ async function onMessage(ev) {
       await send(threadId, T.left, { replyTo })
       break
 
+    // --------------------------------------------------
+    // NOOR OPENAI AI COMMAND
+    // --------------------------------------------------
+
+    case 'ai': {
+      const question = commandText
+      const userId = ev.user?.uid || ev.message?.author?.uid
+
+      if (!question) {
+        await send(
+          threadId,
+          'Ask Noor something! Example: !ai Tell me about Pakistan',
+          { replyTo }
+        )
+        break
+      }
+
+      if (!userId) {
+        await send(threadId, 'Could not identify the user.', { replyTo })
+        break
+      }
+
+      const cooldownKey = `${threadId}:${userId}`
+      const lastUsed = aiCooldown.get(cooldownKey) || 0
+
+      if (Date.now() - lastUsed < 6000) {
+        await send(
+          threadId,
+          'Please wait a few seconds before asking again.',
+          { replyTo }
+        )
+        break
+      }
+
+      aiCooldown.set(cooldownKey, Date.now())
+
+      await send(threadId, '🤖 Noor is thinking...', { replyTo })
+
+      try {
+        const answer = await askNoorAI(
+          threadId,
+          userId,
+          question
+        )
+
+        await send(threadId, answer, { replyTo })
+      } catch (error) {
+        console.error('Noor AI failed:', error.message)
+
+        await send(
+          threadId,
+          'Sorry, Noor AI is temporarily unavailable.',
+          { replyTo }
+        )
+      }
+
+      break
+    }
+
+    // --------------------------------------------------
     // ONLINE MUSIC SEARCH AND PLAY
+    // --------------------------------------------------
+
     case 'play': {
       const entry = rooms.get(threadId)
 
