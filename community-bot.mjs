@@ -43,7 +43,7 @@ const sleep = ms =>
 createServer(async (req, res) => {
   if (req.url === '/' || req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' })
-    return res.end('Noor is online')
+    return res.end('Bot is online')
   }
 
   let url
@@ -1146,13 +1146,13 @@ async function leaveRoom(threadId, { notifyServer = true } = {}) {
 
 
 // --------------------------------------------------
-// NOOR OPENAI AI ENGINE
+// Bot OPENAI AI ENGINE
 // --------------------------------------------------
 
 const aiMemory = new Map()
 const aiCooldown = new Map()
 
-async function askNoorAI(threadId, userId, question) {
+async function askBotAI(threadId, userId, question) {
   const apiKey = process.env.OPENAI_API_KEY
 
   if (!apiKey) {
