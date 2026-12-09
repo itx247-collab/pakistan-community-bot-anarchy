@@ -1735,7 +1735,7 @@ if (existsSync(CURSOR_FILE)) {
   after = readFileSync(CURSOR_FILE, 'utf8').trim()
 }
 
-console.log('Noor polling started.')
+console.log('Bot polling started.')
 
 for (;;) {
   let page
