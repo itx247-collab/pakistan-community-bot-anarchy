@@ -166,7 +166,7 @@ const translations = {
   en: {
     status: 'Type !help',
     hello: t => `Hi ${t}! Type !help to see what I can do.`,
-    help: 'Commands: !help, !ping, !dice, !coin, !poll <question>, !close, !rooms, !join, !leave, !play <song>, !skip, !stop, !queue',
+    help: 'Commands: !help, !ping, !dice, !coin, !poll <question>, !close, !rooms, !join, !leave, !ai <question>, !play <song>, !skip, !stop, !queue',
     pong: 'pong',
     again: 'Again',
     pongTo: n => `pong, ${n}`,
@@ -201,7 +201,7 @@ const translations = {
   es: {
     status: 'Escribe !help',
     hello: t => `¡Hola, ${t}! Escribe !help para ver los comandos.`,
-    help: 'Comandos: !help, !ping, !dice, !coin, !poll <pregunta>, !close, !rooms, !join, !leave, !play <canción>, !skip, !stop, !queue',
+    help: 'Comandos: !help, !ping, !dice, !coin, !poll <pregunta>, !close, !rooms, !join, !leave, !ai <pregunta>, !play <canción>, !skip, !stop, !queue',
     pong: 'pong',
     again: 'Otra vez',
     pongTo: n => `pong, ${n}`,
@@ -235,6 +235,7 @@ const translations = {
 }
 
 const T = translations[LANG]
+
 
 // --------------------------------------------------
 // EVENT IDS AND IDEMPOTENCY
