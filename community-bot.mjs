@@ -587,7 +587,47 @@ async function resolveOnlineTrack(query) {
 
     return url
   }
+  // --------------------------------------------------
+  // 0. YOUTUBE MUSIC (PRIORITY SEARCH)
+  // --------------------------------------------------
 
+  try {
+    console.log('Searching YouTube Music:', requested)
+
+    const musicSearchUrl =
+      `https://music.youtube.com/search?q=${encodeURIComponent(requested)}#songs`
+
+    const result = await runYtDlp([
+      '--no-warnings',
+      '--no-playlist',
+      '--flat-playlist',
+      '--dump-single-json',
+      musicSearchUrl
+    ])
+
+    const info = JSON.parse(result)
+
+    for (const track of info.entries || [info]) {
+      const webpageUrl =
+        track.webpage_url ||
+        track.url ||
+        (track.id
+          ? `https://music.youtube.com/watch?v=${track.id}`
+          : '')
+
+      addCandidate({
+        title: track.title || '',
+        artist: track.artist || track.uploader || track.channel || '',
+        album: track.album || '',
+        source: 'YouTube Music',
+        webpageUrl
+      })
+    }
+  } catch (error) {
+    errors.push(`YouTube Music: ${error.message}`)
+    console.warn('YouTube Music failed:', error.message)
+      }
+  
   // --------------------------------------------------
   // 1. AUDIUS
   // --------------------------------------------------
