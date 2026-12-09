@@ -1397,60 +1397,53 @@ async function onMessage(ev) {
     // NOOR OPENAI AI COMMAND
     // --------------------------------------------------
 
-    case 'ai': {
-      const question = commandText
-      const userId = ev.user?.uid || ev.message?.author?.uid
+    
+case 'ai': {
+  const question = commandText
+  const userId = ev.user?.uid || ev.message?.author?.uid
 
-      if (!question) {
-        await send(
-          threadId,
-          'Ask Noor something! Example: !ai Tell me about Pakistan',
-          { replyTo }
-        )
-        break
-      }
+  if (!question) {
+    await send(
+      threadId,
+      'Ask Noor something! Example: !ai Tell me about Pakistan',
+      { replyTo }
+    )
+    break
+  }
 
-      if (!userId) {
-        await send(threadId, 'Could not identify the user.', { replyTo })
-        break
-      }
+  if (!userId) {
+    await send(threadId, 'Could not identify the user.', { replyTo })
+    break
+  }
 
-      const cooldownKey = `${threadId}:${userId}`
-      const lastUsed = aiCooldown.get(cooldownKey) || 0
+  const cooldownKey = `${threadId}:${userId}`
+  const lastUsed = aiCooldown.get(cooldownKey) || 0
 
-      if (Date.now() - lastUsed < 6000) {
-        await send(
-          threadId,
-          'Please wait a few seconds before asking again.',
-          { replyTo }
-        )
-        break
-      }
+  if (Date.now() - lastUsed < 6000) {
+    await send(
+      threadId,
+      'Please wait a few seconds before asking again.',
+      { replyTo }
+    )
+    break
+  }
 
-      aiCooldown.set(cooldownKey, Date.now())
+  aiCooldown.set(cooldownKey, Date.now())
 
-      await send(threadId, '🤖 Noor is thinking...', { replyTo })
+  try {
+    const answer = await askNoorAI(threadId, userId, question)
+    await send(threadId, answer, { replyTo })
+  } catch (error) {
+    console.error('Noor AI failed:', error.message)
+    await send(
+      threadId,
+      'Sorry, Noor AI is temporarily unavailable.',
+      { replyTo }
+    )
+  }
 
-      try {
-        const answer = await askNoorAI(
-          threadId,
-          userId,
-          question
-        )
-
-        await send(threadId, answer, { replyTo })
-      } catch (error) {
-        console.error('Noor AI failed:', error.message)
-
-        await send(
-          threadId,
-          'Sorry, Noor AI is temporarily unavailable.',
-          { replyTo }
-        )
-      }
-
-      break
-    }
+  break
+}
 
     // --------------------------------------------------
     // ONLINE MUSIC SEARCH AND PLAY
