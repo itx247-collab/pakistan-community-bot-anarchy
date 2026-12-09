@@ -1,5 +1,5 @@
 
-// Noor — Anarchy Community Bot
+// Bot — Anarchy Community Bot
 // Node.js 20+
 // Long polling — webhook must remain empty.
 // Online music search and streaming through yt-dlp + FFmpeg.
@@ -1187,7 +1187,7 @@ async function askNoorAI(threadId, userId, question) {
       body: JSON.stringify({
         model,
         instructions: `
-You are Noor, the friendly AI assistant of Pakistan Community.
+You are Bot, the friendly AI assistant of Community.
 
 Your main language is English.
 Understand English, Urdu and Roman Urdu.
@@ -1394,7 +1394,7 @@ async function onMessage(ev) {
       break
 
     // --------------------------------------------------
-    // NOOR OPENAI AI COMMAND
+    // Bot OPENAI AI COMMAND
     // --------------------------------------------------
 
     
@@ -1405,7 +1405,7 @@ case 'ai': {
   if (!question) {
     await send(
       threadId,
-      'Ask Noor something! Example: !ai Tell me about Pakistan',
+      'Ask Bot something! Example: !ai Tell me about Pakistan',
       { replyTo }
     )
     break
@@ -1431,13 +1431,13 @@ case 'ai': {
   aiCooldown.set(cooldownKey, Date.now())
 
   try {
-    const answer = await askNoorAI(threadId, userId, question)
+    const answer = await askBotAI(threadId, userId, question)
     await send(threadId, answer, { replyTo })
   } catch (error) {
-    console.error('Noor AI failed:', error.message)
+    console.error('Bot AI failed:', error.message)
     await send(
       threadId,
-      'Sorry, Noor AI is temporarily unavailable.',
+      'Sorry, Bot AI is temporarily unavailable.',
       { replyTo }
     )
   }
