@@ -843,15 +843,15 @@ async function resolveOnlineTrack(query) {
     console.warn('YouTube failed:', error.message)
   }
 
-  // --------------------------------------------------
-  // MATCH AND RANK RESULTS
+    // --------------------------------------------------
+  // MATCH, RANK AND TRY PLAYBACK WITH FALLBACK
   // --------------------------------------------------
 
   candidates.sort((a, b) => b.score - a.score)
 
   console.log('Music search results:', candidates.length)
 
-  for (const candidate of candidates.slice(0, 5)) {
+  for (const candidate of candidates.slice(0, 10)) {
     console.log(
       `Ranked: ${candidate.title} | ` +
       `${candidate.source} | ` +
@@ -859,75 +859,124 @@ async function resolveOnlineTrack(query) {
     )
   }
 
-  // Reject weak matches rather than playing wrong songs
-  const best = candidates.find(candidate =>
+  const playableCandidates = candidates.filter(candidate =>
     candidate.score >= 0.68
   )
 
-  if (!best) {
+  if (!playableCandidates.length) {
     throw new Error(
       'Could not find a close enough match for: ' + requested
     )
   }
 
-  console.log(
-    'Best match selected:',
-    best.title,
-    best.artist,
-    best.source,
-    Math.round(best.score * 100) + '%'
-  )
+  // Avoid repeatedly trying many results from the same
+  // blocked provider.
+  const sourceAttempts = new Map()
 
-  // --------------------------------------------------
-  // GET PLAYABLE STREAM
-  // --------------------------------------------------
+  const MAX_ATTEMPTS_PER_SOURCE = 2
 
-  try {
-    let streamUrl = best.directUrl
+  for (const candidate of playableCandidates) {
+    const source = candidate.source || 'Unknown'
 
-    if (best.source === 'Audius' && streamUrl) {
-      const response = await fetch(streamUrl, {
-        headers: {
-          'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
-        },
-        signal: AbortSignal.timeout(20000)
-      })
+    const attempts = sourceAttempts.get(source) || 0
 
-      if (!response.ok) {
-        throw new Error(`Audius stream HTTP ${response.status}`)
+    if (attempts >= MAX_ATTEMPTS_PER_SOURCE) {
+      continue
+    }
+
+    sourceAttempts.set(source, attempts + 1)
+
+    console.log(
+      'Trying playback:',
+      candidate.title,
+      source,
+      Math.round(candidate.score * 100) + '%'
+    )
+
+    try {
+      let streamUrl = candidate.directUrl || ''
+
+      // --------------------------------------------------
+      // AUDIUS STREAM
+      // --------------------------------------------------
+
+      if (source === 'Audius' && streamUrl) {
+        const response = await fetch(streamUrl, {
+          headers: {
+            'X-Audius-API-Key':
+              process.env.AUDIUS_API_KEY || ''
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20000)
+        })
+
+        if (!response.ok) {
+          throw new Error(
+            `Audius stream HTTP ${response.status}`
+          )
+        }
+
+        streamUrl = response.url
       }
 
-      streamUrl = response.url
-    }
+      // --------------------------------------------------
+      // OTHER DIRECT AUDIO SOURCES
+      // --------------------------------------------------
 
-    if (!streamUrl && best.webpageUrl) {
-      streamUrl = await getStreamUrl(best.webpageUrl)
-    }
+      if (
+        streamUrl &&
+        !/^https?:\/\//i.test(streamUrl)
+      ) {
+        streamUrl = ''
+      }
 
-    if (!/^https?:\/\//i.test(streamUrl || '')) {
-      throw new Error('Selected result has no playable audio')
-    }
+      // --------------------------------------------------
+      // YT-DLP STREAM EXTRACTION
+      // --------------------------------------------------
 
-    return {
-      title: best.title,
-      url: streamUrl,
-      webpageUrl: best.webpageUrl,
-      source: best.source,
-      matchScore: best.score
-    }
-  } catch (error) {
-    console.warn(
-      'Best match stream failed:',
-      best.title,
-      error.message
-    )
+      if (!streamUrl && candidate.webpageUrl) {
+        streamUrl = await getStreamUrl(
+          candidate.webpageUrl
+        )
+      }
 
-    throw new Error(
-      `Best matching song found, but playback failed: ${error.message}`
-    )
+      if (!/^https?:\/\//i.test(streamUrl || '')) {
+        throw new Error(
+          'Selected result has no playable audio stream'
+        )
+      }
+
+      console.log(
+        'Playback source selected:',
+        candidate.title,
+        source
+      )
+
+      return {
+        title: candidate.title,
+        url: streamUrl,
+        webpageUrl: candidate.webpageUrl,
+        source,
+        matchScore: candidate.score
+      }
+
+    } catch (error) {
+      console.warn(
+        'Playback candidate failed:',
+        candidate.title,
+        source,
+        error.message
+      )
+
+      // Continue to the next candidate instead of
+      // stopping after the first playback failure.
+    }
   }
-}
-// --------------------------------------------------
+
+  throw new Error(
+    `Found matching songs, but none could be played: ${requested}`
+  )
+}// --------------------------------------------------
 // JOIN LIVE ROOM
 // --------------------------------------------------
 
