@@ -544,7 +544,6 @@ async function onMessage(ev) {
         const last = aiCooldowns.get(userId) || 0
         if (Date.now() - last < AI_COOLDOWN_MS) { await send(threadId, 'Please wait a few seconds before asking Noor again.', { replyTo }); break }
         aiCooldowns.set(userId, Date.now())
-        await send(threadId, TEXT.aiThinking, { replyTo })
         try { await send(threadId, await askNoorAI(threadId, userId, commandText)) }
         catch (error) { console.warn('AI failed:', error.message); await send(threadId, TEXT.aiError) }
         break
