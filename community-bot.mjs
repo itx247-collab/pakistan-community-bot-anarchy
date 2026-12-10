@@ -181,7 +181,6 @@ async function askAI(threadId, userId, question) {
   }
 }
 
-import { spawn } from 'node:child_process'
 
 /* ==================================================
    CONFIG
