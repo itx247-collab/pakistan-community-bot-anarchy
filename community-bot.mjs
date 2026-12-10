@@ -1,989 +1,570 @@
 
-// Bot — Anarchy Community Bot
-// Node.js 20+
-// Long polling — webhook must remain empty.
-// Online music search and streaming through yt-dlp + FFmpeg.
-
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync
-} from 'node:fs'
-
+import express from 'express'
+import OpenAI from 'openai'
 import { spawn } from 'node:child_process'
-import { createServer } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import crypto from 'node:crypto'
 
-// --------------------------------------------------
-// CONFIGURATION
-// --------------------------------------------------
+const TOKEN = process.env.BOT_TOKEN
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY
+const BOT_LANG = process.env.BOT_LANG || 'en'
 
 const BASE = 'https://api.anarchyapps.org/bot-api/v1'
-const TOKEN = process.env.BOT_TOKEN
-const LANG = process.env.BOT_LANG === 'es' ? 'es' : 'en'
-const PORT = Number(process.env.PORT) || 3000
-const CURSOR_FILE = 'cursor.txt'
+const PREFIX = '!'
 
-if (!TOKEN) {
-  console.error('ERROR: Set BOT_TOKEN in Render environment variables.')
-  process.exit(1)
-}
+if (!TOKEN) throw new Error('BOT_TOKEN is missing')
 
-const STAFF = new Set([100, 101, 102])
+const openai = OPENAI_API_KEY
+  ? new OpenAI({ apiKey: OPENAI_API_KEY })
+  : null
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms))
+const app = express()
 
-// --------------------------------------------------
-
-// --------------------------------------------------
-// HEALTH CHECK + PROTECTED BOT ID + TOOL CHECK
-// --------------------------------------------------
-
-createServer(async (req, res) => {
-  if (req.url === '/' || req.url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'text/plain' })
-    return res.end('Bot is online')
-  }
-
-  let url
-
-  try {
-    url = new URL(req.url, `http://${req.headers.host}`)
-  } catch {
-    res.writeHead(400)
-    return res.end('Bad request')
-  }
-
-  const lookupKey = process.env.BOT_ID_LOOKUP_KEY
-  const suppliedKey = url.searchParams.get('key')
-
-  if (
-    url.pathname === '/check-tools' &&
-    req.method === 'GET'
-  ) {
-    if (!lookupKey || suppliedKey !== lookupKey) {
-      res.writeHead(403)
-      return res.end('Forbidden')
-    }
-
-    const check = command => new Promise(resolve => {
-      const args = command === 'ffmpeg' ? ['-version'] : ['--version']
-const child = spawn(command, args)
-      let output = ''
-
-      child.stdout.on('data', data => {
-        output += data.toString()
-      })
-
-      child.stderr.on('data', data => {
-        output += data.toString()
-      })
-
-      child.on('error', error => {
-        resolve(`ERROR: ${error.message}`)
-      })
-
-      child.on('close', code => {
-        resolve(
-          code === 0
-            ? output.trim()
-            : `FAILED: ${output.trim()}`
-        )
-      })
-    })
-
-    const results = {
-      ytDlp: await check('yt-dlp'),
-      ffmpeg: await check('ffmpeg')
-    }
-
-    res.writeHead(200, {
-      'Content-Type': 'application/json'
-    })
-
-    return res.end(JSON.stringify(results, null, 2))
-  }
-
-  if (
-    url.pathname === '/bot-id' &&
-    req.method === 'GET'
-  ) {
-    if (!lookupKey || suppliedKey !== lookupKey) {
-      res.writeHead(403)
-      return res.end('Forbidden')
-    }
-
-    try {
-      const response = await fetch(`${BASE}/me`, {
-        headers: {
-          Authorization: `Bot ${TOKEN}`
-        }
-      })
-
-      const data = await response.json().catch(() => ({}))
-
-      if (!response.ok) {
-        res.writeHead(response.status)
-        return res.end('Anarchy API request failed')
-      }
-
-      const botId =
-        data.bot?.botId ??
-        data.bot?.id ??
-        data.botId ??
-        data.id ??
-        null
-
-      res.writeHead(200, {
-        'Content-Type': 'application/json'
-      })
-
-      return res.end(JSON.stringify({
-        botId,
-        botProfile: data.bot ?? null
-      }, null, 2))
-
-    } catch (error) {
-      console.error('Bot ID lookup failed:', error.message)
-      res.writeHead(500)
-      return res.end('Could not retrieve bot ID')
-    }
-  }
-
-  res.writeHead(404)
-  return res.end('Not found')
-
-}).listen(PORT, '0.0.0.0', () => {
-  console.log(`Health server listening on port ${PORT}`)
+app.get('/', (req, res) => {
+  res.send('Bot is online')
 })
 
-// --------------------------------------------------
-// LANGUAGE
-// --------------------------------------------------
+app.get('/health', (req, res) => {
+  res.json({ status: 'online' })
+})
 
-const translations = {
-  en: {
-    status: 'Type !help',
-    hello: t => `Hi ${t}! Type !help to see what I can do.`,
-    help: 'Commands: !help, !ping, !dice, !coin, !poll <question>, !close, !rooms, !join, !leave, !ai <question>, !play <song>, !skip, !stop, !queue',
-    pong: 'pong',
-    again: 'Again',
-    pongTo: n => `pong, ${n}`,
-    coin: heads => heads ? 'Heads' : 'Tails',
-    needQ: 'Usage: !poll <question>',
-    yes: 'Yes',
-    no: 'No',
-    poll: (q, y, n) => `📊 ${q}\nYes: ${y} · No: ${n}`,
-    closed: (q, y, n) => `🔒 Poll closed: ${q}\nYes: ${y} · No: ${n}`,
-    staffOnly: 'Only staff can do that.',
-    replyToPoll: 'Reply to the poll message with !close.',
-    noRooms: 'No live rooms right now.',
-    rooms: 'Live rooms',
-    someone: 'someone',
-    joined: 'Joined the room. Use !play <song> to play music.',
-    joinFail: c => `Could not join (${c}). Use !join inside a live room.`,
-    notInRoom: 'I am not in this room. Use !join here first.',
-    notReady: 'Still getting permission to speak. Try again shortly.',
-    needSong: 'Usage: !play <song name>',
-    searching: n => `🔎 Searching online for: ${n}`,
-    playing: n => `▶️ Now playing: ${n}`,
-    queued: n => `➕ Added to queue: ${n}`,
-    queueEmpty: 'The music queue is empty.',
-    queueTitle: '🎵 Music queue',
-    skipped: '⏭️ Skipped.',
-    stopped: '⏹️ Music stopped and queue cleared.',
-    searchFail: 'Could not find that song. Try another search.',
-    streamFail: 'Could not play this stream. Please try another song.',
-    left: 'Left the room.'
-  },
+app.listen(process.env.PORT || 10000, () => {
+  console.log('Health server started')
+})
 
-  es: {
-    status: 'Escribe !help',
-    hello: t => `¡Hola, ${t}! Escribe !help para ver los comandos.`,
-    help: 'Comandos: !help, !ping, !dice, !coin, !poll <pregunta>, !close, !rooms, !join, !leave, !ai <pregunta>, !play <canción>, !skip, !stop, !queue',
-    pong: 'pong',
-    again: 'Otra vez',
-    pongTo: n => `pong, ${n}`,
-    coin: heads => heads ? 'Cara' : 'Cruz',
-    needQ: 'Uso: !poll <pregunta>',
-    yes: 'Sí',
-    no: 'No',
-    poll: (q, y, n) => `📊 ${q}\nSí: ${y} · No: ${n}`,
-    closed: (q, y, n) => `🔒 Encuesta cerrada: ${q}\nSí: ${y} · No: ${n}`,
-    staffOnly: 'Solo el staff puede hacer eso.',
-    replyToPoll: 'Responde a la encuesta con !close.',
-    noRooms: 'No hay salas en vivo ahora.',
-    rooms: 'Salas en vivo',
-    someone: 'alguien',
-    joined: 'Entré a la sala. Usa !play <canción>.',
-    joinFail: c => `No pude entrar (${c}). Usa !join en una sala en vivo.`,
-    notInRoom: 'No estoy en esta sala. Usa !join primero.',
-    notReady: 'Aún no tengo permiso para hablar. Intenta otra vez.',
-    needSong: 'Uso: !play <nombre de canción>',
-    searching: n => `🔎 Buscando: ${n}`,
-    playing: n => `▶️ Sonando: ${n}`,
-    queued: n => `➕ Añadido a la cola: ${n}`,
-    queueEmpty: 'La cola está vacía.',
-    queueTitle: '🎵 Cola de música',
-    skipped: '⏭️ Saltado.',
-    stopped: '⏹️ Música detenida.',
-    searchFail: 'No se encontró la canción.',
-    streamFail: 'No se pudo reproducir esta canción.',
-    left: 'Salí de la sala.'
-  }
+const rooms = new Map()
+const polls = new Map()
+const aiMemory = new Map()
+
+const STAFF_IDS = [100, 101, 102]
+
+const T = {
+  someone: 'Someone',
+  notInRoom: 'Bot is not connected to a voice room.',
+  notReady: 'Voice room is not ready yet.',
+  streamFail: 'Could not play this song. Trying the next one.',
+  playing: title => `🎵 Now playing: ${title}`,
+  help: `🤖 Bot Commands
+
+!help - Show commands
+!ping - Check bot
+!dice - Roll dice
+!coin - Flip coin
+!ai question - Ask AI
+!resetai - Reset AI memory
+!poll question - Create poll
+!close - Close poll
+!rooms - Show available rooms
+!join - Join voice room
+!leave - Leave voice room
+!play song - Search and play
+!random - Continuous random music
+!random off - Disable random mode
+!skip - Skip current song
+!stop - Stop music
+!queue - Show music queue`
 }
 
-const T = translations[LANG]
+async function api(method, path, body) {
+  const response = await fetch(BASE + path, {
+    method,
+    headers: {
+      Authorization: `Bot ${TOKEN}`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID()
+    },
+    body: body === undefined
+      ? undefined
+      : JSON.stringify(body)
+  })
 
+  const text = await response.text()
 
-// --------------------------------------------------
-// EVENT IDS AND IDEMPOTENCY
-// --------------------------------------------------
+  let data = {}
 
-let activeEventId = null
-let activeSendIndex = 0
-
-function nextIdempotencyKey() {
-  if (!activeEventId) return randomUUID()
-
-  const safeId = String(activeEventId)
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, 48)
-
-  return `${safeId}_${activeSendIndex++}`.slice(0, 64)
-}
-
-// --------------------------------------------------
-// API CLIENT
-// --------------------------------------------------
-
-async function api(method, path, body, extraHeaders = {}) {
-  const request = `${method} ${path}`
-
-  for (let attempt = 0; attempt < 4; attempt++) {
-    let res
-
-    try {
-      res = await fetch(BASE + path, {
-        method,
-        headers: {
-          Authorization: `Bot ${TOKEN}`,
-          ...(body !== undefined && body !== null
-            ? { 'Content-Type': 'application/json' }
-            : {}),
-          ...extraHeaders
-        },
-        body: body !== undefined && body !== null
-          ? JSON.stringify(body)
-          : undefined
-      })
-    } catch (error) {
-      throw Object.assign(
-        new Error(`Network error: ${error.message}`),
-        { request }
-      )
-    }
-
-    const raw = await res.text()
-    let data = {}
-
-    try {
-      data = raw ? JSON.parse(raw) : {}
-    } catch {
-      data = { rawResponse: raw.slice(0, 1000) }
-    }
-
-    if (res.status === 429 || res.status === 503) {
-      if (attempt < 3) {
-        const delay = Number(res.headers.get('retry-after')) || 2
-        await sleep(delay * 1000)
-        continue
-      }
-    }
-
-    if (!res.ok) {
-      throw Object.assign(
-        new Error(
-          data['anarchy:message'] ||
-          data.message ||
-          res.statusText ||
-          'API request failed'
-        ),
-        {
-          status: res.status,
-          code: data['anarchy:error'],
-          field: data['anarchy:field'],
-          details: data,
-          request
-        }
-      )
-    }
-
-    return data
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { raw: text }
   }
 
-  throw Object.assign(new Error('Too many API retries'), { request })
-}
+  if (!response.ok) {
+    throw new Error(
+      `Anarchy API ${response.status}: ${text}`
+    )
+  }
 
-// --------------------------------------------------
-// MESSAGE FUNCTIONS
-// --------------------------------------------------
+  return data
+}
 
 async function send(threadId, content, options = {}) {
-  if (!threadId) {
-    throw new Error('Cannot send message: threadId is missing')
-  }
-
-  const body = { content }
-
-  if (options.buttons) body.buttons = options.buttons
-  if (options.replyTo) body.replyMessageId = options.replyTo
-
   return api(
     'POST',
     `/threads/${encodeURIComponent(threadId)}/messages`,
-    body,
-    { 'Idempotency-Key': nextIdempotencyKey() }
+    {
+      content,
+      buttons: options.buttons,
+      replyMessageId: options.replyTo
+    }
   )
 }
 
-async function edit(threadId, messageId, patch) {
+async function edit(threadId, messageId, body) {
   return api(
     'PATCH',
     `/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
-    patch
+    body
   )
 }
 
-// --------------------------------------------------
-// POLLS
-// --------------------------------------------------
+function isStaff(ev) {
+  const roles = ev.user?.roles || []
+  const uid = ev.user?.uid
 
-const polls = new Map()
-
-function tally(poll) {
-  const votes = [...poll.votes.values()]
-
-  return [
-    votes.filter(v => v === 'yes').length,
-    votes.filter(v => v === 'no').length
-  ]
+  return STAFF_IDS.includes(uid) ||
+    roles.some(role => STAFF_IDS.includes(role))
 }
 
-// --------------------------------------------------
-// MUSIC CONFIGURATION
-// --------------------------------------------------
+function getCommand(text) {
+  if (!text || !text.startsWith(PREFIX)) return null
 
-const SAMPLE_RATE = 48000
-const FRAME = 480
+  const parts = text.slice(PREFIX.length).trim().split(/\s+/)
+
+  return {
+    command: (parts.shift() || '').toLowerCase(),
+    args: parts.join(' ')
+  }
+}
+
+async function askAI(threadId, userId, question) {
+  if (!openai) {
+    return 'AI is not configured. Add OPENAI_API_KEY in Render.'
+  }
+
+  const key = `${threadId}:${userId}`
+
+  let history = aiMemory.get(key) || []
+
+  history.push({
+    role: 'user',
+    content: question
+  })
+
+  // Keep memory small for faster responses
+  history = history.slice(-10)
+
+  try {
+    const result = await openai.responses.create({
+      model: 'gpt-6',
+      instructions:
+        'You are a friendly assistant in Pakistan Community. ' +
+        'Answer quickly, clearly and naturally. ' +
+        'Default to English. Reply in Urdu or Roman Urdu ' +
+        'when the user asks. Avoid unnecessarily long answers.',
+      input: history
+    })
+
+    const answer =
+      result.output_text || 'Sorry, I could not answer that.'
+
+    history.push({
+      role: 'assistant',
+      content: answer
+    })
+
+    aiMemory.set(key, history.slice(-10))
+
+    return answer
+
+  } catch (error) {
+    console.error('OpenAI error:', error.message)
+    return 'AI is temporarily unavailable. Please try again.'
+  }
+}
+import express from 'express'
+import OpenAI from 'openai'
+import { spawn } from 'node:child_process'
+
+/* ==================================================
+   CONFIG
+================================================== */
+
+const TOKEN = process.env.BOT_TOKEN
+const OPENAI_KEY = process.env.OPENAI_API_KEY
+const AI_MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini'
+
+const API = 'https://api.anarchyapps.org/bot-api/v1'
+
+if (!TOKEN) throw new Error('BOT_TOKEN is missing')
+
+const ai = OPENAI_KEY
+  ? new OpenAI({ apiKey: OPENAI_KEY })
+  : null
+
+/* ==================================================
+   HEALTH SERVER
+================================================== */
+
+const app = express()
+
+app.get('/', (req, res) => {
+  res.send('Pakistan Community Bot is online')
+})
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'online' })
+})
+
+app.listen(process.env.PORT || 10000, () => {
+  console.log('Health server running')
+})
+
+/* ==================================================
+   GLOBAL STATE
+================================================== */
 
 const rooms = new Map()
-let lk
+const polls = new Map()
+const aiMemory = new Map()
 
-// --------------------------------------------------
-// ONLINE SONG SEARCH
-// --------------------------------------------------
+let lk = null
+let cursor = null
+
+const STAFF_IDS = [100, 101, 102]
+
+const RANDOM_SONGS = [
+  'Atif Aslam Dil Diyan Gallan',
+  'Arijit Singh Kesariya',
+  'Alan Walker Faded',
+  'Rahat Fateh Ali Khan Zaroori Tha',
+  'AP Dhillon Excuses',
+  'Sidhu Moose Wala 295',
+  'Shubh Cheques',
+  'Ali Zafar Jhoom',
+  'Nusrat Fateh Ali Khan Tumhe Dillagi',
+  'Karan Aujla Softly',
+  'Arijit Singh Channa Mereya',
+  'Jubin Nautiyal Lut Gaye',
+  'The Weeknd Blinding Lights',
+  'Ed Sheeran Perfect',
+  'Imagine Dragons Believer',
+  'Marshmello Alone',
+  'Sajjad Ali Lagaya Dil',
+  'Farhan Saeed Roiyaan',
+  'Young Stunners Gumaan',
+  'Coke Studio Pasoori'
+]
+
+/* ==================================================
+   ANARCHY API
+================================================== */
+
+async function api(method, path, body) {
+  const response = await fetch(API + path, {
+    method,
+    headers: {
+      Authorization: `Bot ${TOKEN}`,
+      'Content-Type': 'application/json'
+    },
+    body: body === undefined
+      ? undefined
+      : JSON.stringify(body)
+  })
+
+  const text = await response.text()
+
+  let data = {}
+
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { raw: text }
+  }
+
+  if (!response.ok || data['anarchy:statuscode'] !== 0) {
+    throw new Error(
+      data['anarchy:error'] ||
+      data['anarchy:message'] ||
+      `API error ${response.status}`
+    )
+  }
+
+  return data
+}
+
+async function send(threadId, content, options = {}) {
+  return api(
+    'POST',
+    `/threads/${encodeURIComponent(threadId)}/messages`,
+    {
+      content,
+      replyTo: options.replyTo,
+      buttons: options.buttons
+    }
+  )
+}
+
+async function edit(threadId, messageId, body) {
+  return api(
+    'PATCH',
+    `/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
+    body
+  )
+}
+
+/* ==================================================
+   TEXT / COMMAND HELPERS
+================================================== */
+
+function getCommand(ev) {
+  if (ev.command?.name) {
+    return {
+      command: ev.command.name.toLowerCase(),
+      args: ev.command.text || ''
+    }
+  }
+
+  const text = ev.message?.content || ''
+
+  if (!text.startsWith('!')) return null
+
+  const parts = text.slice(1).trim().split(/\s+/)
+
+  return {
+    command: (parts.shift() || '').toLowerCase(),
+    args: parts.join(' ')
+  }
+}
+
+function isStaff(ev) {
+  const role = ev.message?.author?.role
+
+  return STAFF_IDS.includes(role)
+}
+
+const HELP = `🤖 Pakistan Community Bot
+
+General:
+!help
+!ping
+!dice
+!coin
+
+AI:
+!ai question
+!resetai
+
+Polls:
+!poll question
+!close
+
+Music:
+!join
+!leave
+!play song name
+!random
+!random off
+!skip
+!stop
+!queue
+!rooms`
+
+/* ==================================================
+   AI CHAT
+================================================== */
+
+async function askAI(threadId, userId, question) {
+  if (!ai) {
+    return 'AI is not configured. Add OPENAI_API_KEY in Render.'
+  }
+
+  const key = `${threadId}:${userId}`
+
+  let history = aiMemory.get(key) || []
+
+  history.push({
+    role: 'user',
+    content: question
+  })
+
+  history = history.slice(-10)
+
+  try {
+    const response = await ai.responses.create({
+      model: AI_MODEL,
+      instructions:
+        'You are a friendly community assistant. ' +
+        'Answer quickly and naturally. Default to English. ' +
+        'Use Urdu or Roman Urdu when asked. ' +
+        'Keep answers useful and concise.',
+      input: history
+    })
+
+    const answer =
+      response.output_text ||
+      'Sorry, I could not answer that.'
+
+    history.push({
+      role: 'assistant',
+      content: answer
+    })
+
+    aiMemory.set(key, history.slice(-10))
+
+    return answer
+
+  } catch (error) {
+    console.error('AI error:', error.message)
+
+    return 'AI is temporarily unavailable. Try again shortly.'
+  }
+}
+
+/* ==================================================
+   MUSIC SEARCH
+================================================== */
+
+function normalize(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .replace(/official|video|audio|lyrics|lyric|music/gi, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function similarity(query, title) {
+  const q = normalize(query).split(' ').filter(Boolean)
+  const t = normalize(title).split(' ').filter(Boolean)
+
+  if (!q.length || !t.length) return 0
+
+  const matched = q.filter(word => t.includes(word)).length
+
+  return matched / q.length
+}
+
+function runYtDlp(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('yt-dlp', args, {
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+
+    let stdout = ''
+    let stderr = ''
+
+    child.stdout.on('data', chunk => {
+      stdout += chunk.toString()
+    })
+
+    child.stderr.on('data', chunk => {
+      stderr += chunk.toString()
+    })
+
+    child.on('error', reject)
+
+    child.on('close', code => {
+      if (code === 0) {
+        resolve(stdout.trim())
+      } else {
+        reject(new Error(stderr || `yt-dlp error ${code}`))
+      }
+    })
+  })
+}
 
 async function resolveOnlineTrack(query) {
-  const errors = []
+  console.log('Music search:', query)
+
+  const sources = [
+    `ytsearch5:${query}`,
+    `scsearch5:${query}`
+  ]
+
+  const results = await Promise.allSettled(
+    sources.map(source =>
+      runYtDlp([
+        '--dump-single-json',
+        '--flat-playlist',
+        '--no-warnings',
+        source
+      ])
+    )
+  )
+
   const candidates = []
-  const requested = query.trim()
 
-  if (!requested) {
-    throw new Error('Please provide a song name')
-  }
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue
 
-  // --------------------------------------------------
-  // HELPERS
-  // --------------------------------------------------
+    try {
+      const data = JSON.parse(result.value)
+      const entries = data.entries || [data]
 
-  function normalize(text) {
-    return String(text || '')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/&/g, ' and ')
-      .replace(/\b(feat|featuring|ft)\b/g, ' ')
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim()
-  }
+      for (const item of entries) {
+        if (!item?.title) continue
 
-  function tokens(text) {
-    return normalize(text)
-      .split(/\s+/)
-      .filter(word => word.length > 1)
-  }
+        const url =
+          item.webpage_url ||
+          item.original_url ||
+          item.url
 
-  function similarity(a, b) {
-    a = normalize(a)
-    b = normalize(b)
+        if (!url) continue
 
-    if (!a || !b) return 0
-    if (a === b) return 1
-    if (a.includes(b) || b.includes(a)) return 0.92
-
-    const aa = tokens(a)
-    const bb = tokens(b)
-
-    if (!aa.length || !bb.length) return 0
-
-    const matched = aa.filter(word => bb.includes(word)).length
-
-    return matched / Math.max(aa.length, bb.length)
-  }
-
-  function scoreTrack(track) {
-    const title = track.title || ''
-    const artist = track.artist || ''
-    const combined = `${title} ${artist} ${track.album || ''}`
-
-    const queryTokens = tokens(requested)
-    const combinedTokens = tokens(combined)
-    const titleTokens = tokens(title)
-
-    if (!queryTokens.length || !titleTokens.length) {
-      return 0
-    }
-
-    const matched = queryTokens.filter(word =>
-      combinedTokens.includes(word)
-    ).length
-
-    const coverage = matched / queryTokens.length
-
-    const titleSimilarity = similarity(
-      requested,
-      `${title} ${artist}`
-    )
-
-    const titleCoverage =
-      queryTokens.filter(word => titleTokens.includes(word)).length /
-      queryTokens.length
-
-    let score =
-      coverage * 0.55 +
-      titleSimilarity * 0.25 +
-      titleCoverage * 0.20
-
-    const queryNormalized = normalize(requested)
-    const resultNormalized = normalize(combined)
-
-    if (resultNormalized.includes(queryNormalized)) {
-      score += 0.12
-    }
-
-    const variants = [
-      'remix',
-      'cover',
-      'live',
-      'slowed',
-      'speed up',
-      'sped up',
-      'nightcore',
-      'instrumental',
-      'karaoke',
-      'acoustic',
-      'tribute',
-      'reverb',
-      '8d audio',
-      'bass boosted'
-    ]
-
-    const queryHasVariant = variants.some(variant =>
-      queryNormalized.includes(normalize(variant))
-    )
-
-    if (!queryHasVariant) {
-      for (const variant of variants) {
-        if (resultNormalized.includes(normalize(variant))) {
-          score -= 0.22
-        }
-      }
-    }
-
-    return Math.max(0, Math.min(1, score))
-  }
-
-  function addCandidate(track) {
-    if (!track || !track.title) return
-
-    const score = scoreTrack(track)
-
-    candidates.push({
-      ...track,
-      score
-    })
-
-    console.log(
-      `Music candidate: ${track.title} | ` +
-      `${track.artist || 'Unknown artist'} | ` +
-      `Match: ${Math.round(score * 100)}%`
-    )
-  }
-
-  async function getJson(url, headers = {}) {
-    const response = await fetch(url, {
-      headers,
-      signal: AbortSignal.timeout(20000)
-    })
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-
-    return response.json()
-  }
-
-  function runYtDlp(args) {
-    return new Promise((resolve, reject) => {
-      const child = spawn('yt-dlp', args, {
-        stdio: ['ignore', 'pipe', 'pipe']
-      })
-
-      let stdout = ''
-      let stderr = ''
-
-      child.stdout.on('data', chunk => {
-        stdout += chunk.toString()
-      })
-
-      child.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-      })
-
-      child.on('error', error => {
-        reject(error)
-      })
-
-      child.on('close', code => {
-        if (code !== 0 || !stdout.trim()) {
-          reject(new Error(
-            stderr.slice(0, 1500) || 'Search failed'
-          ))
-          return
-        }
-
-        resolve(stdout.trim())
-      })
-    })
-  }
-
-  async function getStreamUrl(webpageUrl) {
-    const result = await runYtDlp([
-      '--no-warnings',
-      '--no-playlist',
-      '-f',
-      'bestaudio',
-      '-g',
-      webpageUrl
-    ])
-
-    const url = result.split('\n')[0].trim()
-
-    if (!/^https?:\/\//i.test(url)) {
-      throw new Error('Invalid audio stream')
-    }
-
-    return url
-  }
-  // --------------------------------------------------
-  // 0. YOUTUBE MUSIC (PRIORITY SEARCH)
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching YouTube Music:', requested)
-
-    const musicSearchUrl =
-      `https://music.youtube.com/search?q=${encodeURIComponent(requested)}#songs`
-
-    const result = await runYtDlp([
-      '--no-warnings',
-      '--no-playlist',
-      '--flat-playlist',
-      '--dump-single-json',
-      musicSearchUrl
-    ])
-
-    const info = JSON.parse(result)
-
-    for (const track of info.entries || [info]) {
-      const webpageUrl =
-        track.webpage_url ||
-        track.url ||
-        (track.id
-          ? `https://music.youtube.com/watch?v=${track.id}`
-          : '')
-
-      addCandidate({
-        title: track.title || '',
-        artist: track.artist || track.uploader || track.channel || '',
-        album: track.album || '',
-        source: 'YouTube Music',
-        webpageUrl
-      })
-    }
-  } catch (error) {
-    errors.push(`YouTube Music: ${error.message}`)
-    console.warn('YouTube Music failed:', error.message)
-      }
-  
-  // --------------------------------------------------
-  // 1. AUDIUS
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching Audius:', requested)
-
-    const url =
-      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(requested)}&limit=10`
-
-    const search = await getJson(url, {
-      'X-Audius-API-Key': process.env.AUDIUS_API_KEY || ''
-    })
-
-    for (const track of search.data || []) {
-      addCandidate({
-        title: track.title,
-        artist: track.user?.name || '',
-        source: 'Audius',
-        webpageUrl: track.permalink
-          ? `https://audius.co${track.permalink}`
-          : `https://audius.co`
-        ,
-        directUrl:
-          `https://api.audius.co/v1/tracks/${encodeURIComponent(track.id)}/stream`
-      })
-    }
-  } catch (error) {
-    errors.push(`Audius: ${error.message}`)
-    console.warn('Audius failed:', error.message)
-  }
-
-  // --------------------------------------------------
-  // 2. JAMENDO
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching Jamendo:', requested)
-
-    const clientId = process.env.JAMENDO_CLIENT_ID
-
-    if (!clientId) {
-      throw new Error('JAMENDO_CLIENT_ID missing')
-    }
-
-    const params = new URLSearchParams({
-      client_id: clientId,
-      format: 'json',
-      limit: '10',
-      search: requested,
-      audioformat: 'mp32'
-    })
-
-    const search = await getJson(
-      `https://api.jamendo.com/v3.0/tracks/?${params}`
-    )
-
-    for (const track of search.results || []) {
-      addCandidate({
-        title: track.name,
-        artist: track.artist_name || '',
-        album: track.album_name || '',
-        source: 'Jamendo',
-        webpageUrl: track.shareurl || track.audio,
-        directUrl: track.audio
-      })
-    }
-  } catch (error) {
-    errors.push(`Jamendo: ${error.message}`)
-    console.warn('Jamendo failed:', error.message)
-  }
-
-  // --------------------------------------------------
-  // 3. INTERNET ARCHIVE
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching Internet Archive:', requested)
-
-    const params = new URLSearchParams({
-      q: `mediatype:audio AND ${requested}`,
-      fl: 'identifier,title',
-      rows: '10',
-      output: 'json'
-    })
-
-    const search = await getJson(
-      `https://archive.org/advancedsearch.php?${params}`
-    )
-
-    for (const item of search.response?.docs || []) {
-      try {
-        const metadata = await getJson(
-          `https://archive.org/metadata/${encodeURIComponent(item.identifier)}`
-        )
-
-        const files = metadata.files || []
-
-        const audioFile = files.find(file =>
-          /\.(mp3|ogg|wav|m4a)$/i.test(file.name || '') &&
-          Number(file.size || 0) > 10000
-        )
-
-        if (!audioFile) continue
-
-        const audioUrl =
-          `https://archive.org/download/${encodeURIComponent(item.identifier)}/` +
-          audioFile.name.split('/').map(encodeURIComponent).join('/')
-
-        addCandidate({
+        candidates.push({
           title: item.title,
-          artist: '',
-          source: 'Internet Archive',
-          webpageUrl: `https://archive.org/details/${item.identifier}`,
-          directUrl: audioUrl
+          url,
+          score: similarity(query, item.title)
         })
-      } catch (error) {
-        errors.push(`Archive item: ${error.message}`)
       }
+    } catch (error) {
+      console.warn('Search parse failed:', error.message)
     }
-  } catch (error) {
-    errors.push(`Archive: ${error.message}`)
-    console.warn('Archive failed:', error.message)
   }
-
-  // --------------------------------------------------
-  // 4. BANDCAMP
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching Bandcamp:', requested)
-
-    const result = await runYtDlp([
-      '--no-warnings',
-      '--no-playlist',
-      '--flat-playlist',
-      '--dump-single-json',
-      `bandcampsearch10:${requested}`
-    ])
-
-    const info = JSON.parse(result)
-
-    for (const track of info.entries || [info]) {
-      addCandidate({
-        title: track.title || '',
-        artist: track.artist || track.uploader || '',
-        source: 'Bandcamp',
-        webpageUrl: track.webpage_url || track.url
-      })
-    }
-  } catch (error) {
-    errors.push(`Bandcamp: ${error.message}`)
-    console.warn('Bandcamp failed:', error.message)
-  }
-
-  // --------------------------------------------------
-  // 5. SOUNDCLOUD
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching SoundCloud:', requested)
-
-    const result = await runYtDlp([
-      '--no-warnings',
-      '--no-playlist',
-      '--flat-playlist',
-      '--dump-single-json',
-      `scsearch10:${requested}`
-    ])
-
-    const info = JSON.parse(result)
-
-    for (const track of info.entries || [info]) {
-      addCandidate({
-        title: track.title || '',
-        artist: track.artist || track.uploader || '',
-        source: 'SoundCloud',
-        webpageUrl: track.webpage_url || track.url
-      })
-    }
-  } catch (error) {
-    errors.push(`SoundCloud: ${error.message}`)
-    console.warn('SoundCloud failed:', error.message)
-  }
-
-  // --------------------------------------------------
-  // 6. YOUTUBE
-  // --------------------------------------------------
-
-  try {
-    console.log('Searching YouTube:', requested)
-
-    const result = await runYtDlp([
-      '--no-warnings',
-      '--no-playlist',
-      '--flat-playlist',
-      '--dump-single-json',
-      `ytsearch10:${requested}`
-    ])
-
-    const info = JSON.parse(result)
-
-    for (const track of info.entries || [info]) {
-      addCandidate({
-        title: track.title || '',
-        artist: track.artist || track.uploader || track.channel || '',
-        source: 'YouTube',
-        webpageUrl: track.webpage_url || track.url
-      })
-    }
-  } catch (error) {
-    errors.push(`YouTube: ${error.message}`)
-    console.warn('YouTube failed:', error.message)
-  }
-
-    // --------------------------------------------------
-  // MATCH, RANK AND TRY PLAYBACK WITH FALLBACK
-  // --------------------------------------------------
 
   candidates.sort((a, b) => b.score - a.score)
 
-  console.log('Music search results:', candidates.length)
-
-  for (const candidate of candidates.slice(0, 10)) {
-    console.log(
-      `Ranked: ${candidate.title} | ` +
-      `${candidate.source} | ` +
-      `${Math.round(candidate.score * 100)}%`
-    )
-  }
-
-  const playableCandidates = candidates.filter(candidate =>
-    candidate.score >= 0.68
-  )
-
-  if (!playableCandidates.length) {
-    throw new Error(
-      'Could not find a close enough match for: ' + requested
-    )
-  }
-
-  // Avoid repeatedly trying many results from the same
-  // blocked provider.
-  const sourceAttempts = new Map()
-
-  const MAX_ATTEMPTS_PER_SOURCE = 2
-
-  for (const candidate of playableCandidates) {
-    const source = candidate.source || 'Unknown'
-
-    const attempts = sourceAttempts.get(source) || 0
-
-    if (attempts >= MAX_ATTEMPTS_PER_SOURCE) {
-      continue
-    }
-
-    sourceAttempts.set(source, attempts + 1)
-
-    console.log(
-      'Trying playback:',
-      candidate.title,
-      source,
-      Math.round(candidate.score * 100) + '%'
-    )
+  for (const candidate of candidates) {
+    if (candidate.score < 0.60) continue
 
     try {
-      let streamUrl = candidate.directUrl || ''
+      const stream = await runYtDlp([
+        '-f', 'bestaudio/best',
+        '-g',
+        '--no-warnings',
+        candidate.url
+      ])
 
-      // --------------------------------------------------
-      // AUDIUS STREAM
-      // --------------------------------------------------
+      const streamUrl = stream.split('\n')[0]
 
-      if (source === 'Audius' && streamUrl) {
-        const response = await fetch(streamUrl, {
-          headers: {
-            'X-Audius-API-Key':
-              process.env.AUDIUS_API_KEY || ''
-          },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(20000)
-        })
-
-        if (!response.ok) {
-          throw new Error(
-            `Audius stream HTTP ${response.status}`
-          )
-        }
-
-        streamUrl = response.url
-      }
-
-      // --------------------------------------------------
-      // OTHER DIRECT AUDIO SOURCES
-      // --------------------------------------------------
-
-      if (
-        streamUrl &&
-        !/^https?:\/\//i.test(streamUrl)
-      ) {
-        streamUrl = ''
-      }
-
-      // --------------------------------------------------
-      // YT-DLP STREAM EXTRACTION
-      // --------------------------------------------------
-
-      if (!streamUrl && candidate.webpageUrl) {
-        streamUrl = await getStreamUrl(
-          candidate.webpageUrl
-        )
-      }
-
-      if (!/^https?:\/\//i.test(streamUrl || '')) {
-        throw new Error(
-          'Selected result has no playable audio stream'
-        )
-      }
-
-      console.log(
-        'Playback source selected:',
-        candidate.title,
-        source
-      )
+      if (!streamUrl) continue
 
       return {
         title: candidate.title,
         url: streamUrl,
-        webpageUrl: candidate.webpageUrl,
-        source,
-        matchScore: candidate.score
+        originalUrl: candidate.url
       }
 
     } catch (error) {
-      console.warn(
-        'Playback candidate failed:',
-        candidate.title,
-        source,
-        error.message
-      )
-
-      // Continue to the next candidate instead of
-      // stopping after the first playback failure.
+      console.warn('Track extraction failed:', error.message)
     }
   }
 
-  throw new Error(
-    `Found matching songs, but none could be played: ${requested}`
-  )
-}// --------------------------------------------------
-// JOIN LIVE ROOM
-// --------------------------------------------------
+  throw new Error('No playable track found')
+}
+
+/* ==================================================
+   LIVEKIT ROOM JOIN
+================================================== */
 
 async function joinRoom(threadId) {
+  if (rooms.has(threadId)) {
+    return rooms.get(threadId)
+  }
 
-async function joinRoom(threadId) {
-  if (rooms.has(threadId)) return
+  if (rooms.size >= 3) {
+    throw new Error('Bot can join only 3 rooms at a time')
+  }
 
   lk ??= await import('@livekit/rtc-node')
 
@@ -993,7 +574,7 @@ async function joinRoom(threadId) {
   )
 
   if (!result.url || !result.token) {
-    throw new Error('Live room response did not contain URL and token')
+    throw new Error('LiveKit response missing URL or token')
   }
 
   const room = new lk.Room()
@@ -1027,186 +608,164 @@ async function joinRoom(threadId) {
 
     await entry.connecting
 
+    console.log('LiveKit connected:', threadId)
+
+    return entry
+
   } catch (error) {
     rooms.delete(threadId)
     throw error
   }
 }
 
+/* ==================================================
+   PUBLISH AUDIO WHEN ANARCHY SAYS ROOM READY
+================================================== */
 
-// --------------------------------------------------
-// PUBLISH AUDIO
-// --------------------------------------------------
+async function publishAudio(entry) {
+  if (entry.ready) return
 
-async function publishAudio(threadId) {
-  const entry = rooms.get(threadId)
+  const source = new lk.AudioSource(48000, 2)
 
-  if (!entry || entry.ready) return
-
-  await entry.connecting
-
-  entry.source = new lk.AudioSource(SAMPLE_RATE, 1)
-
-  entry.track = lk.LocalAudioTrack.createAudioTrack(
-    'music',
-    entry.source
+  const track = lk.LocalAudioTrack.createAudioTrack(
+    'community-music',
+    source
   )
 
-  const options = new lk.TrackPublishOptions()
-  options.source = lk.TrackSource.SOURCE_MICROPHONE
+  await entry.room.localParticipant.publishTrack(track)
 
-  await entry.room.localParticipant.publishTrack(
-    entry.track,
-    options
-  )
-
+  entry.source = source
+  entry.track = track
   entry.ready = true
 
-  console.log('Audio ready in room:', threadId)
+  console.log('Audio ready in room:', entry.threadId)
+
+  if (entry.queue.length || entry.randomMode) {
+    startNextTrack(entry.threadId, entry).catch(console.error)
+  }
 }
 
-// --------------------------------------------------
-// PLAY ONLINE STREAM
-// --------------------------------------------------
+/* ==================================================
+   FFmpeg PLAYBACK
+================================================== */
 
 async function playStream(entry, track) {
   if (!entry.ready || !entry.source) {
-    throw new Error('Audio source is not ready')
+    throw new Error('Audio source not ready')
   }
 
-  const ff = spawn(
-    'ffmpeg',
-    [
-      '-hide_banner',
-      '-loglevel', 'error',
-      '-re',
-      '-i', track.url,
-      '-vn',
-      '-f', 's16le',
-      '-ar', String(SAMPLE_RATE),
-      '-ac', '1',
-      'pipe:1'
-    ],
-    {
-      stdio: ['ignore', 'pipe', 'pipe']
-    }
-  )
+  const ff = spawn('ffmpeg', [
+    '-re',
+    '-i', track.url,
+    '-vn',
+    '-f', 's16le',
+    '-ar', '48000',
+    '-ac', '2',
+    'pipe:1'
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
 
   entry.ff = ff
 
-  let stderr = ''
-  let buffer = Buffer.alloc(0)
+  return new Promise((resolve, reject) => {
+    let finished = false
+    let buffer = Buffer.alloc(0)
 
-  ff.stderr.on('data', chunk => {
-    stderr += chunk.toString()
-  })
+    function finish(error) {
+      if (finished) return
 
-  try {
-    for await (const chunk of ff.stdout) {
-      if (entry.ff !== ff) break
+      finished = true
+
+      if (entry.ff === ff) {
+        entry.ff = null
+      }
+
+      error ? reject(error) : resolve()
+    }
+
+    ff.stdout.on('data', async chunk => {
+      if (finished) return
 
       buffer = Buffer.concat([buffer, chunk])
 
-      while (buffer.length >= FRAME * 2) {
-        if (entry.ff !== ff) break
+      const frameBytes = 480 * 2 * 2
 
-        const pcm = new Int16Array(FRAME)
+      while (buffer.length >= frameBytes) {
+        const data = buffer.subarray(0, frameBytes)
+        buffer = buffer.subarray(frameBytes)
 
-        for (let i = 0; i < FRAME; i++) {
-          pcm[i] = buffer.readInt16LE(i * 2)
-        }
-
-        buffer = buffer.subarray(FRAME * 2)
-
-        await entry.source.captureFrame(
-          new lk.AudioFrame(
-            pcm,
-            SAMPLE_RATE,
-            1,
-            FRAME
+        const samples = new Int16Array(
+          data.buffer.slice(
+            data.byteOffset,
+            data.byteOffset + data.byteLength
           )
         )
+
+        try {
+          const frame = new lk.AudioFrame(
+            samples,
+            48000,
+            2,
+            480
+          )
+
+          await entry.source.captureFrame(frame)
+
+        } catch (error) {
+          ff.kill()
+          finish(error)
+          return
+        }
       }
-    }
-
-    if (entry.ff === ff) {
-      await entry.source.waitForPlayout()
-    }
-
-    const exitCode = await new Promise(resolve => {
-      if (ff.exitCode !== null) return resolve(ff.exitCode)
-      ff.once('close', resolve)
     })
 
-    if (entry.ff === ff && exitCode !== 0) {
-      throw new Error(stderr.slice(0, 1000) || 'FFmpeg playback failed')
-    }
+    ff.stderr.on('data', chunk => {
+      console.warn('FFmpeg:', chunk.toString())
+    })
 
-  } finally {
-    if (entry.ff === ff) entry.ff = null
-    ff.kill()
-  }
+    ff.on('error', finish)
+
+    ff.on('close', code => {
+      if (code === 0 || !entry.ff) {
+        finish()
+      } else {
+        finish(new Error(`FFmpeg exit ${code}`))
+      }
+    })
+  })
 }
 
-// --------------------------------------------------
-// QUEUE MANAGER
-// --------------------------------------------------
-
+/* ==================================================
+   QUEUE AND RANDOM PLAYBACK
+================================================== */
 
 async function startNextTrack(threadId, entry) {
-  if (entry.starting || entry.ff) return
+  if (entry.starting || entry.ff || !entry.ready) return
 
   entry.starting = true
 
   try {
     while (rooms.get(threadId) === entry) {
-      // Play normal queued songs first
-      if (entry.queue.length === 0 && entry.randomMode) {
+      if (!entry.queue.length && entry.randomMode) {
         if (entry.randomFailures >= 3) {
           entry.randomMode = false
 
           await send(
             threadId,
-            '⚠️ Random music stopped after 3 failed searches.'
+            'Random music stopped after repeated search failures.'
           ).catch(() => {})
 
           break
         }
 
-        const randomSongs = [
-          'Atif Aslam Dil Diyan Gallan',
-          'Arijit Singh Kesariya',
-          'Alan Walker Faded',
-          'Sajjad Ali Lagaya Dil',
-          'Rahat Fateh Ali Khan Zaroori Tha',
-          'AP Dhillon Excuses',
-          'Sidhu Moose Wala 295',
-          'Shubh Cheques',
-          'Ali Zafar Jhoom',
-          'Nusrat Fateh Ali Khan Tumhe Dillagi',
-          'Karan Aujla Softly',
-          'Arijit Singh Channa Mereya',
-          'Yo Yo Honey Singh Blue Eyes',
-          'Jubin Nautiyal Lut Gaye',
-          'Badshah DJ Waley Babu',
-          'The Weeknd Blinding Lights',
-          'Ed Sheeran Perfect',
-          'Imagine Dragons Believer',
-          'Justin Bieber Baby',
-          'Marshmello Alone'
-        ]
-
         const query =
-          randomSongs[Math.floor(Math.random() * randomSongs.length)]
-
-        console.log('Random music search:', query)
+          RANDOM_SONGS[
+            Math.floor(Math.random() * RANDOM_SONGS.length)
+          ]
 
         try {
           const track = await resolveOnlineTrack(query)
-
-          if (!track) {
-            throw new Error('No track found')
-          }
 
           entry.queue.push(track)
           entry.randomFailures = 0
@@ -1214,10 +773,7 @@ async function startNextTrack(threadId, entry) {
         } catch (error) {
           entry.randomFailures++
 
-          console.warn(
-            'Random music search failed:',
-            error.message
-          )
+          console.warn('Random search failed:', error.message)
 
           await new Promise(resolve => setTimeout(resolve, 2000))
 
@@ -1225,9 +781,7 @@ async function startNextTrack(threadId, entry) {
         }
       }
 
-      if (entry.queue.length === 0) {
-        break
-      }
+      if (!entry.queue.length) break
 
       const track = entry.queue.shift()
 
@@ -1236,26 +790,17 @@ async function startNextTrack(threadId, entry) {
 
       await send(
         threadId,
-        T.playing(track.title)
-      ).catch(error => {
-        console.warn(
-          'Now playing message failed:',
-          error.message
-        )
-      })
+        `🎵 Now playing: ${track.title}`
+      ).catch(() => {})
 
       try {
         await playStream(entry, track)
-
       } catch (error) {
-        console.error(
-          'Online playback failed:',
-          error.message
-        )
+        console.error('Playback error:', error.message)
 
         await send(
           threadId,
-          T.streamFail
+          'Playback failed. Trying next song.'
         ).catch(() => {})
       }
 
@@ -1269,722 +814,485 @@ async function startNextTrack(threadId, entry) {
   }
 }
 
-// --------------------------------------------------
-// COMMAND HANDLER
-// --------------------------------------------------
-
-case 'random': {
+async function playSong(threadId, query) {
   const entry = rooms.get(threadId)
 
   if (!entry) {
-    await send(threadId, T.notInRoom, { replyTo })
-    break
-  }
-
-  if (!entry.ready) {
-    await send(threadId, T.notReady, { replyTo })
-    break
-  }
-
-  if (commandText.toLowerCase() === 'off') {
-    entry.randomMode = false
-
-    await send(
-      threadId,
-      '🔇 Random music mode disabled. Current song will finish.'
-    )
-
-    break
-  }
-
-  if (entry.randomMode) {
-    await send(
-      threadId,
-      '🎵 Random music is already enabled.'
-    )
-
-    break
-  }
-
-  entry.randomMode = true
-  entry.randomFailures = 0
-
-  await send(
-    threadId,
-    '🎵 Random music enabled! Bot will keep playing songs automatically.'
-  )
-
-  startNextTrack(threadId, entry).catch(error => {
-    console.error('Random music playback error:', error)
-  })
-
-  break
-}
-
-
-// --------------------------------------------------
-// Bot OPENAI AI ENGINE
-// --------------------------------------------------
-
-const aiMemory = new Map()
-const aiCooldown = new Map()
-
-async function askBotAI(threadId, userId, question) {
-  const apiKey = process.env.OPENAI_API_KEY
-
-  if (!apiKey) {
-    throw new Error('OPENAI_API_KEY is missing')
-  }
-
-  const model = process.env.OPENAI_MODEL
-
-  if (!model) {
-    throw new Error('OPENAI_MODEL is missing')
-  }
-
-  const memoryKey = `${threadId}:${userId}`
-  const history = aiMemory.get(memoryKey) || []
-
-  const input = [
-    ...history,
-    {
-      role: 'user',
-      content: question
-    }
-  ]
-
-  const response = await fetch(
-    'https://api.openai.com/v1/responses',
-    {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model,
-        instructions: `
-You are Bot, the friendly AI assistant of Community.
-
-Your main language is English.
-Understand English, Urdu and Roman Urdu.
-Reply in the same language the user uses.
-
-Be friendly, intelligent, respectful and helpful.
-Answer questions naturally.
-Keep simple answers short and explain complex topics clearly.
-Never pretend to be human.
-        `,
-        input,
-        max_output_tokens: 450
-      })
-    }
-  )
-
-  const data = await response.json()
-
-  if (!response.ok) {
-    throw new Error(
-      data.error?.message || 'OpenAI request failed'
-    )
-  }
-
-  const answer = (data.output || [])
-    .flatMap(item => item.content || [])
-    .find(item => item.type === 'output_text')
-    ?.text
-
-  if (!answer) {
-    throw new Error('OpenAI returned an empty answer')
-  }
-
-  aiMemory.set(
-    memoryKey,
-    [
-      ...input,
-      {
-        role: 'assistant',
-        content: answer
-      }
-    ].slice(-8)
-  )
-
-  if (aiMemory.size > 200) {
-    aiMemory.delete(aiMemory.keys().next().value)
-  }
-
-  return answer
-}
-
-async function onMessage(ev) {
-  const cmd = ev.command
-  if (!cmd) return
-
-  const threadId = ev.threadId
-  const replyTo = ev.message?.messageId
-
-  if (!threadId) {
-    throw new Error('Message event is missing threadId')
-  }
-
-  const command = String(cmd.name || '').toLowerCase()
-  const commandText = String(cmd.text || '').trim()
-
-  switch (command) {
-
-    case 'help':
-      await send(threadId, HELP_TEXT, { replyTo })
-      break
-
-    case 'ping':
-      await send(threadId, T.pong, {
-        replyTo,
-        buttons: [{ id: 'again', label: T.again }]
-      })
-      break
-
-    case 'dice':
-      await send(
-        threadId,
-        String(1 + Math.floor(Math.random() * 6)),
-        { replyTo }
-      )
-      break
-
-    case 'coin':
-      await send(
-        threadId,
-        T.coin(Math.random() < 0.5),
-        { replyTo }
-      )
-      break
-
-    case 'poll': {
-      const question = commandText.slice(0, 200)
-
-      if (!question) {
-        await send(threadId, T.needQ, { replyTo })
-        break
-      }
-
-      const sent = await send(
-        threadId,
-        T.poll(question, 0, 0),
-        {
-          buttons: [
-            { id: 'yes', label: T.yes },
-            { id: 'no', label: T.no }
-          ]
-        }
-      )
-
-      const messageId = sent.message?.messageId
-
-      if (!messageId) {
-        console.error('Poll message response:', sent)
-        throw new Error('Poll message ID was missing')
-      }
-
-      polls.set(messageId, {
-        question,
-        votes: new Map()
-      })
-
-      break
-    }
-
-    case 'close': {
-      const role = ev.message?.author?.role ?? -1
-
-      if (!STAFF.has(role)) {
-        await send(threadId, T.staffOnly, { replyTo })
-        break
-      }
-
-      const target = ev.message?.replyMessageId
-      const poll = target && polls.get(target)
-
-      if (!poll) {
-        await send(threadId, T.replyToPoll, { replyTo })
-        break
-      }
-
-      const [yes, no] = tally(poll)
-
-      await edit(threadId, target, {
-        content: T.closed(poll.question, yes, no),
-        removeButtons: true
-      }).catch(async error => {
-        if (error.code !== 'edit_window_closed') throw error
-
-        await edit(threadId, target, { removeButtons: true })
-
-        await send(
-          threadId,
-          T.closed(poll.question, yes, no),
-          { replyTo: target }
-        )
-      })
-
-      polls.delete(target)
-      break
-    }
-
-    case 'rooms': {
-      const result = await api('GET', '/live-rooms')
-      const roomList = result.roomList ?? []
-
-      const message = roomList.length
-        ? `${T.rooms}:\n` +
-          roomList.map(
-            room => `• ${room.title} (${room.participantCount})`
-          ).join('\n')
-        : T.noRooms
-
-      await send(threadId, message, { replyTo })
-      break
-    }
-
-    case 'join':
-      try {
-        await joinRoom(threadId)
-        await send(threadId, T.joined, { replyTo })
-      } catch (error) {
-        console.error('Join room failed:', error)
-
-        await send(
-          threadId,
-          T.joinFail(error.code || error.message || 'error'),
-          { replyTo }
-        )
-      }
-      break
-
-    case 'leave':
-      if (!rooms.has(threadId)) {
-        await send(threadId, T.notInRoom, { replyTo })
-        break
-      }
-
-      await leaveRoom(threadId)
-      await send(threadId, T.left, { replyTo })
-      break
-
-    // --------------------------------------------------
-    // Bot OPENAI AI COMMAND
-    // --------------------------------------------------
-
-    
-case 'ai': {
-  const question = commandText
-  const userId = ev.user?.uid || ev.message?.author?.uid
-
-  if (!question) {
-    await send(
-      threadId,
-      'Ask Bot something! Example: !ai Tell me about Pakistan',
-      { replyTo }
-    )
-    break
-  }
-
-  if (!userId) {
-    await send(threadId, 'Could not identify the user.', { replyTo })
-    break
-  }
-
-  const cooldownKey = `${threadId}:${userId}`
-  const lastUsed = aiCooldown.get(cooldownKey) || 0
-
-  if (Date.now() - lastUsed < 6000) {
-    await send(
-      threadId,
-      'Please wait a few seconds before asking again.',
-      { replyTo }
-    )
-    break
-  }
-
-  aiCooldown.set(cooldownKey, Date.now())
-
-  try {
-    const answer = await askBotAI(threadId, userId, question)
-    await send(threadId, answer, { replyTo })
-  } catch (error) {
-    console.error('Bot AI failed:', error.message)
-    await send(
-      threadId,
-      'Sorry, Bot AI is temporarily unavailable.',
-      { replyTo }
-    )
-  }
-
-  break
-}
-
-    // --------------------------------------------------
-    // ONLINE MUSIC SEARCH AND PLAY
-    // --------------------------------------------------
-
-    case 'play': {
-      const entry = rooms.get(threadId)
-
-      if (!entry) {
-        await send(threadId, T.notInRoom, { replyTo })
-        break
-      }
-
-      if (!entry.ready) {
-        await send(threadId, T.notReady, { replyTo })
-        break
-      }
-
-      if (!commandText) {
-        await send(threadId, T.needSong, { replyTo })
-        break
-      }
-
-      await send(
-        threadId,
-        T.searching(commandText),
-        { replyTo }
-      )
-
-      try {
-        const track = await resolveOnlineTrack(commandText)
-
-        entry.queue.push(track)
-
-        if (entry.ff || entry.starting || entry.current) {
-          await send(threadId, T.queued(track.title), { replyTo })
-        } else {
-          await send(threadId, T.playing(track.title), { replyTo })
-        }
-
-        startNextTrack(threadId, entry).catch(error => {
-          console.error('Queue playback error:', error)
-        })
-
-      } catch (error) {
-        console.error('Online song search failed:', error.message)
-        await send(threadId, T.searchFail, { replyTo })
-      }
-
-      break
-    }
-
-    case 'skip': {
-      const entry = rooms.get(threadId)
-
-      if (!entry) {
-        await send(threadId, T.notInRoom, { replyTo })
-        break
-      }
-
-      if (!entry.ff && !entry.current) {
-        await send(threadId, T.queueEmpty, { replyTo })
-        break
-      }
-
-      skipPlayback(entry)
-
-      await send(threadId, T.skipped, { replyTo })
-
-      startNextTrack(threadId, entry).catch(error => {
-        console.error('Skip playback error:', error)
-      })
-
-      break
-    }
-
-    case 'queue': {
-      const entry = rooms.get(threadId)
-
-      if (!entry) {
-        await send(threadId, T.notInRoom, { replyTo })
-        break
-      }
-
-      const lines = []
-
-      if (entry.current) {
-        lines.push(`▶️ ${entry.current.title}`)
-      }
-
-      entry.queue.forEach((track, index) => {
-        lines.push(`${index + 1}. ${track.title}`)
-      })
-
-      await send(
-        threadId,
-        lines.length
-          ? `${T.queueTitle}:\n${lines.join('\n')}`
-          : T.queueEmpty,
-        { replyTo }
-      )
-
-      break
-    }
-
-    case 'stop': {
-      const entry = rooms.get(threadId)
-
-      if (!entry) {
-        await send(threadId, T.notInRoom, { replyTo })
-        break
-      }
-
-      stopPlayback(entry)
-
-      await send(threadId, T.stopped, { replyTo })
-      break
-    }
-
-    default:
-      break
-  }
-}
-
-// --------------------------------------------------
-// BUTTON INTERACTIONS
-// --------------------------------------------------
-
-async function onInteraction(ev) {
-  const who = ev.user?.nickname ?? T.someone
-
-  if (ev.buttonId === 'again') {
-    await send(ev.threadId, T.pongTo(who))
-
-    await edit(
-      ev.threadId,
-      ev.messageId,
-      { removeButtons: true }
-    ).catch(error => {
-      console.warn('Button cleanup failed:', error.message)
-    })
-
+    await send(threadId, 'Use !join first.')
     return
   }
 
-  const poll = polls.get(ev.messageId)
-
-  if (
-    poll &&
-    (ev.buttonId === 'yes' || ev.buttonId === 'no')
-  ) {
-    const userId = ev.user?.uid
-
-    if (!userId) {
-      throw new Error('Poll interaction is missing user ID')
-    }
-
-    poll.votes.set(userId, ev.buttonId)
-
-    const [yes, no] = tally(poll)
-
-    await edit(ev.threadId, ev.messageId, {
-      content: T.poll(poll.question, yes, no)
-    }).catch(async error => {
-      if (error.code !== 'edit_window_closed') throw error
-
-      await edit(
-        ev.threadId,
-        ev.messageId,
-        { removeButtons: true }
-      )
-
-      await send(
-        ev.threadId,
-        T.poll(poll.question, yes, no),
-        { replyTo: ev.messageId }
-      )
-    })
+  if (!entry.ready) {
+    await send(threadId, 'Voice room is not ready yet.')
+    return
   }
-}
 
-// --------------------------------------------------
-// MAIN EVENT HANDLER
-// --------------------------------------------------
-
-async function handle(ev) {
-  switch (ev.type) {
-
-    case 'message':
-      return onMessage(ev)
-
-    case 'interaction':
-      return onInteraction(ev)
-
-    case 'thread.added': {
-      if (!ev.threadId) {
-        throw new Error('thread.added event is missing threadId')
-      }
-
-      const title = ev.thread?.title ?? 'chat'
-
-      return send(
-        ev.threadId,
-        T.hello(title).replaceAll('!', PREFIX)
-      )
-    }
-
-    case 'room.ready':
-      return publishAudio(ev.threadId)
-
-    case 'room.kicked':
-    case 'room.end':
-      return leaveRoom(
-        ev.threadId,
-        { notifyServer: false }
-      )
-
-    case 'room.join':
-    case 'room.leave':
-      console.log(
-        ev.type,
-        ev.threadId,
-        ev.user?.nickname ?? ''
-      )
-      break
-
-    default:
-      break
-  }
-}
-
-// --------------------------------------------------
-// ERROR REPORTING
-// --------------------------------------------------
-
-function logEventError(ev, error) {
-  console.error(`EVENT FAILED: ${ev.type}`, {
-    message: error.message,
-    status: error.status,
-    code: error.code,
-    field: error.field,
-    request: error.request,
-    details: error.details
-  })
-}
-
-// --------------------------------------------------
-// INITIALIZE BOT
-// --------------------------------------------------
-
-const me = await api('GET', '/me')
-
-if (!me.bot) {
-  console.error('Anarchy API did not return bot information.')
-  process.exit(1)
-}
-
-const PREFIX = me.bot.commandPrefix || '!'
-
-const HELP_TEXT = T.help.replaceAll('!', PREFIX)
-const STATUS_TEXT = T.status.replaceAll('!', PREFIX)
-
-console.log(
-  `${me.bot.name} (${me.bot.kind}, ${me.bot.eventsMode}, prefix ${PREFIX}) in ${(me.threadList ?? []).length} chats`
-)
-
-if (me.bot.eventsMode !== 'polling') {
-  console.error(
-    'This bot has a webhook configured. Remove the webhook in Anarchy Developer settings before using polling.'
-  )
-
-  process.exit(1)
-}
-
-try {
-  await api('PATCH', '/me', { status: STATUS_TEXT })
-  console.log('Bot status updated.')
-} catch (error) {
-  console.warn('Status update failed:', error.message)
-}
-
-// --------------------------------------------------
-// MAIN POLLING LOOP
-// --------------------------------------------------
-
-let after = ''
-
-if (existsSync(CURSOR_FILE)) {
-  after = readFileSync(CURSOR_FILE, 'utf8').trim()
-}
-
-console.log('Bot polling started.')
-
-for (;;) {
-  let page
+  await send(threadId, `🔎 Searching: ${query}`)
 
   try {
-    page = await api(
-      'GET',
-      `/events?wait=25${after ? `&after=${encodeURIComponent(after)}` : ''}`
+    const track = await resolveOnlineTrack(query)
+
+    entry.queue.push(track)
+
+    await send(
+      threadId,
+      `Added to queue: ${track.title}`
     )
 
+    startNextTrack(threadId, entry).catch(console.error)
+
   } catch (error) {
-    if (error.code === 'invalid_cursor') {
-      console.warn('Invalid cursor. Resetting cursor.')
-      after = ''
+    console.error('Song search failed:', error.message)
 
-      try {
-        writeFileSync(CURSOR_FILE, '')
-      } catch (saveError) {
-        console.error('Could not reset cursor:', saveError.message)
-      }
-
-      continue
-    }
-
-    if (error.status === 401 || error.status === 409) {
-      console.error('Authentication or bot conflict:', error)
-      process.exit(1)
-    }
-
-    console.error('Polling request failed:', {
-      message: error.message,
-      status: error.status,
-      code: error.code,
-      request: error.request,
-      details: error.details
-    })
-
-    await sleep(5000)
-    continue
-  }
-
-  if (page.missed) {
-    console.warn('Anarchy reports that some events were missed.')
-  }
-
-  const events = page.eventList ?? []
-
-  for (const ev of events) {
-    activeEventId = ev.eventId ?? randomUUID()
-    activeSendIndex = 0
-
-    try {
-      await handle(ev)
-    } catch (error) {
-      logEventError(ev, error)
-    } finally {
-      activeEventId = null
-      activeSendIndex = 0
-    }
-  }
-
-  if (page.cursor) {
-    after = page.cursor
-
-    try {
-      writeFileSync(CURSOR_FILE, after)
-    } catch (error) {
-      console.error('Could not save polling cursor:', error.message)
-    }
-  }
-
-  if (!events.length) {
-    await sleep(500)
+    await send(
+      threadId,
+      'Could not find a playable matching song.'
+    )
   }
 }
+
+function skipPlayback(entry) {
+  if (!entry) return
+
+  entry.ff?.kill()
+  entry.ff = null
+}
+
+function stopPlayback(entry) {
+  if (!entry) return
+
+  entry.randomMode = false
+  entry.ff?.kill()
+  entry.ff = null
+  entry.queue = []
+  entry.current = null
+}
+
+async function leaveRoom(threadId) {
+  const entry = rooms.get(threadId)
+
+  if (!entry) return
+
+  stopPlayback(entry)
+
+  try {
+    await entry.room.disconnect()
+  } catch (error) {
+    console.warn('Disconnect error:', error.message)
+  }
+
+  rooms.delete(threadId)
+}
+
+/* ==================================================
+   POLLS
+================================================== */
+
+async function createPoll(threadId, question) {
+  const poll = {
+    question,
+    yes: 0,
+    no: 0,
+    voters: new Set(),
+    closed: false
+  }
+
+  polls.set(threadId, poll)
+
+  await send(
+    threadId,
+    `📊 Poll: ${question}`,
+    {
+      buttons: [
+        { id: 'poll_yes', label: 'Yes' },
+        { id: 'poll_no', label: 'No' }
+      ]
+    }
+  )
+}
+
+async function handlePollInteraction(ev) {
+  const poll = polls.get(ev.threadId)
+
+  if (!poll || poll.closed) return
+
+  const uid = ev.user?.uid
+
+  if (poll.voters.has(uid)) {
+    await send(ev.threadId, 'You already voted.')
+    return
+  }
+
+  poll.voters.add(uid)
+
+  if (ev.buttonId === 'poll_yes') poll.yes++
+  if (ev.buttonId === 'poll_no') poll.no++
+
+  await send(
+    ev.threadId,
+    `Vote recorded.\nYes: ${poll.yes}\nNo: ${poll.no}`
+  )
+}
+
+
+/* ==================================================
+   COMMAND HANDLER
+================================================== */
+
+async function handleCommand(ev) {
+  const parsed = getCommand(ev)
+
+  if (!parsed) return
+
+  const { command, args } = parsed
+  const threadId = ev.threadId
+  const replyTo = ev.message?.messageId
+  const userId = ev.message?.author?.uid || 'unknown'
+
+  try {
+    switch (command) {
+      case 'help':
+        await send(threadId, HELP, { replyTo })
+        break
+
+      case 'ping':
+        await send(threadId, '🏓 Pong!', {
+          replyTo,
+          buttons: [
+            { id: 'again', label: 'Again' }
+          ]
+        })
+        break
+
+      case 'dice':
+        await send(
+          threadId,
+          `🎲 You rolled ${Math.floor(Math.random() * 6) + 1}`,
+          { replyTo }
+        )
+        break
+
+      case 'coin':
+        await send(
+          threadId,
+          Math.random() < 0.5
+            ? '🪙 Heads!'
+            : '🪙 Tails!',
+          { replyTo }
+        )
+        break
+
+      case 'ai':
+        if (!args) {
+          await send(threadId, 'Usage: !ai your question')
+          break
+        }
+
+        await send(
+          threadId,
+          await askAI(threadId, userId, args),
+          { replyTo }
+        )
+        break
+
+      case 'resetai':
+        aiMemory.delete(`${threadId}:${userId}`)
+        await send(threadId, 'AI conversation memory reset.')
+        break
+
+      case 'poll':
+        if (!args) {
+          await send(threadId, 'Usage: !poll question')
+          break
+        }
+
+        await createPoll(threadId, args)
+        break
+
+      case 'close': {
+        const poll = polls.get(threadId)
+
+        if (!poll) {
+          await send(threadId, 'No active poll.')
+          break
+        }
+
+        if (!isStaff(ev)) {
+          await send(threadId, 'Staff only.')
+          break
+        }
+
+        poll.closed = true
+
+        await send(
+          threadId,
+          `Poll closed!\n${poll.question}\nYes: ${poll.yes}\nNo: ${poll.no}`
+        )
+        break
+      }
+
+      case 'rooms': {
+        const result = await api('GET', '/live-rooms')
+
+        const list = result.roomList || result.rooms || []
+
+        await send(
+          threadId,
+          list.length
+            ? list.map(room =>
+                `${room.threadId || room.id}: ${room.title || room.name || 'Live room'}`
+              ).join('\n')
+            : 'No live rooms found.'
+        )
+        break
+      }
+
+      case 'join':
+        await joinRoom(threadId)
+
+        await send(
+          threadId,
+          'Joining live room. Audio will be ready shortly.'
+        )
+        break
+
+      case 'leave':
+        await leaveRoom(threadId)
+        await send(threadId, 'Left live room.')
+        break
+
+      case 'play':
+        if (!args) {
+          await send(threadId, 'Usage: !play song name')
+          break
+        }
+
+        await playSong(threadId, args)
+        break
+
+      case 'random': {
+        const entry = rooms.get(threadId)
+
+        if (!entry) {
+          await send(threadId, 'Use !join first.')
+          break
+        }
+
+        if (args.toLowerCase() === 'off') {
+          entry.randomMode = false
+
+          await send(
+            threadId,
+            'Random mode disabled. Current song will finish.'
+          )
+          break
+        }
+
+        if (!entry.ready) {
+          await send(threadId, 'Voice room is not ready yet.')
+          break
+        }
+
+        entry.randomMode = true
+        entry.randomFailures = 0
+
+        await send(
+          threadId,
+          '🎵 Random music enabled!'
+        )
+
+        startNextTrack(threadId, entry).catch(console.error)
+        break
+      }
+
+      case 'skip': {
+        const entry = rooms.get(threadId)
+
+        if (!entry) {
+          await send(threadId, 'Use !join first.')
+          break
+        }
+
+        skipPlayback(entry)
+
+        await send(threadId, '⏭️ Skipping song.')
+        break
+      }
+
+      case 'stop': {
+        const entry = rooms.get(threadId)
+
+        if (!entry) {
+          await send(threadId, 'Use !join first.')
+          break
+        }
+
+        stopPlayback(entry)
+
+        await send(
+          threadId,
+          '⏹️ Music stopped. Random mode disabled.'
+        )
+        break
+      }
+
+      case 'queue': {
+        const entry = rooms.get(threadId)
+
+        if (!entry) {
+          await send(threadId, 'Use !join first.')
+          break
+        }
+
+        const list = entry.queue.map(
+          (track, index) =>
+            `${index + 1}. ${track.title}`
+        )
+
+        await send(
+          threadId,
+          `Now playing: ${entry.current?.title || 'Nothing'}\n\n` +
+          (list.length ? list.join('\n') : 'Queue is empty.')
+        )
+        break
+      }
+
+      default:
+        await send(threadId, 'Unknown command. Use !help.')
+    }
+
+  } catch (error) {
+    console.error('Command error:', command, error.message)
+
+    await send(
+      threadId,
+      `Command failed: ${error.message}`
+    ).catch(() => {})
+  }
+}
+
+/* ==================================================
+   EVENT HANDLER
+================================================== */
+
+async function handleEvent(ev) {
+  try {
+    switch (ev.type) {
+      case 'message':
+        await handleCommand(ev)
+        break
+
+      case 'interaction':
+        if (ev.buttonId === 'again') {
+          await send(
+            ev.threadId,
+            `Pong, ${ev.user?.nickname || 'friend'}!`
+          )
+
+          await edit(
+            ev.threadId,
+            ev.messageId,
+            { removeButtons: true }
+          ).catch(() => {})
+        }
+
+        if (
+          ev.buttonId === 'poll_yes' ||
+          ev.buttonId === 'poll_no'
+        ) {
+          await handlePollInteraction(ev)
+        }
+        break
+
+      case 'room.ready': {
+        const entry = rooms.get(ev.threadId)
+
+        if (entry) {
+          await publishAudio(entry)
+        }
+        break
+      }
+
+      case 'room.end':
+      case 'room.kicked':
+        await leaveRoom(ev.threadId)
+        break
+
+      case 'thread.added':
+        await send(
+          ev.threadId,
+          '🇵🇰 Welcome to Pakistan Community! Use !help to see my commands.'
+        )
+        break
+
+      case 'ping':
+        console.log('Anarchy verification ping received')
+        break
+    }
+
+  } catch (error) {
+    console.error('Event error:', error.message)
+  }
+}
+
+/* ==================================================
+   LONG POLLING
+================================================== */
+
+async function pollEvents() {
+  while (true) {
+    try {
+      const query = cursor === null
+        ? '?wait=25&limit=100'
+        : `?after=${encodeURIComponent(cursor)}&wait=25&limit=100`
+
+      const result = await api('GET', `/events${query}`)
+
+      cursor = result.cursor ?? cursor
+
+      const events = result.eventList || []
+
+      for (const ev of events) {
+        await handleEvent(ev)
+      }
+
+      if (!events.length) {
+        await new Promise(resolve => setTimeout(resolve, 1000))
+      }
+
+    } catch (error) {
+      console.error('Polling error:', error.message)
+
+      await new Promise(resolve => setTimeout(resolve, 3000))
+    }
+  }
+}
+
+/* ==================================================
+   START BOT
+================================================== */
+
+async function startBot() {
+  const me = await api('GET', '/me')
+
+  console.log(
+    `Bot online: ${me.bot?.name || 'Bot'}`
+  )
+
+  console.log(
+    `Chats connected: ${(me.threadList || []).length}`
+  )
+
+  await api('PATCH', '/me', {
+    status: 'Type !help for commands'
+  }).catch(error => {
+    console.warn('Status update failed:', error.message)
+  })
+
+  await pollEvents()
+}
+
+startBot().catch(error => {
+  console.error('Fatal startup error:', error)
+  process.exit(1)
+})
