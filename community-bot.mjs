@@ -1152,34 +1152,111 @@ async function playStream(entry, track) {
 // QUEUE MANAGER
 // --------------------------------------------------
 
+
 async function startNextTrack(threadId, entry) {
   if (entry.starting || entry.ff) return
 
   entry.starting = true
 
   try {
-    while (
-      rooms.get(threadId) === entry &&
-      entry.queue.length > 0
-    ) {
-      const track = entry.queue.shift()
-      entry.current = track
+    while (rooms.get(threadId) === entry) {
+      // Play normal queued songs first
+      if (entry.queue.length === 0 && entry.randomMode) {
+        if (entry.randomFailures >= 3) {
+          entry.randomMode = false
 
+          await send(
+            threadId,
+            '⚠️ Random music stopped after 3 failed searches.'
+          ).catch(() => {})
+
+          break
+        }
+
+        const randomSongs = [
+          'Atif Aslam Dil Diyan Gallan',
+          'Arijit Singh Kesariya',
+          'Alan Walker Faded',
+          'Sajjad Ali Lagaya Dil',
+          'Rahat Fateh Ali Khan Zaroori Tha',
+          'AP Dhillon Excuses',
+          'Sidhu Moose Wala 295',
+          'Shubh Cheques',
+          'Ali Zafar Jhoom',
+          'Nusrat Fateh Ali Khan Tumhe Dillagi',
+          'Karan Aujla Softly',
+          'Arijit Singh Channa Mereya',
+          'Yo Yo Honey Singh Blue Eyes',
+          'Jubin Nautiyal Lut Gaye',
+          'Badshah DJ Waley Babu',
+          'The Weeknd Blinding Lights',
+          'Ed Sheeran Perfect',
+          'Imagine Dragons Believer',
+          'Justin Bieber Baby',
+          'Marshmello Alone'
+        ]
+
+        const query =
+          randomSongs[Math.floor(Math.random() * randomSongs.length)]
+
+        console.log('Random music search:', query)
+
+        try {
+          const track = await resolveOnlineTrack(query)
+
+          if (!track) {
+            throw new Error('No track found')
+          }
+
+          entry.queue.push(track)
+          entry.randomFailures = 0
+
+        } catch (error) {
+          entry.randomFailures++
+
+          console.warn(
+            'Random music search failed:',
+            error.message
+          )
+
+          await new Promise(resolve => setTimeout(resolve, 2000))
+
+          continue
+        }
+      }
+
+      if (entry.queue.length === 0) {
+        break
+      }
+
+      const track = entry.queue.shift()
+
+      entry.current = track
       entry.starting = false
 
       await send(
         threadId,
         T.playing(track.title)
       ).catch(error => {
-        console.warn('Now playing message failed:', error.message)
+        console.warn(
+          'Now playing message failed:',
+          error.message
+        )
       })
 
       try {
         await playStream(entry, track)
-      } catch (error) {
-        console.error('Online playback failed:', error.message)
 
-        await send(threadId, T.streamFail).catch(() => {})
+      } catch (error) {
+        console.error(
+          'Online playback failed:',
+          error.message
+        )
+
+        await send(
+          threadId,
+          T.streamFail
+        ).catch(() => {})
       }
 
       entry.starting = true
@@ -1192,51 +1269,57 @@ async function startNextTrack(threadId, entry) {
   }
 }
 
-function stopPlayback(entry) {
-  if (!entry) return
-
-  entry.ff?.kill()
-  entry.ff = null
-  entry.queue = []
-  entry.current = null
-  entry.source?.clearQueue()
-}
-
-function skipPlayback(entry) {
-  if (!entry) return
-
-  entry.ff?.kill()
-  entry.ff = null
-  entry.source?.clearQueue()
-}
-
-// --------------------------------------------------
-// LEAVE ROOM
-// --------------------------------------------------
-
-async function leaveRoom(threadId, { notifyServer = true } = {}) {
-  const entry = rooms.get(threadId)
-
-  if (!entry) return
-
-  rooms.delete(threadId)
-  stopPlayback(entry)
-
-  await entry.room.disconnect().catch(() => {})
-
-  if (notifyServer) {
-    await api(
-      'POST',
-      `/live-rooms/${encodeURIComponent(threadId)}/leave`
-    ).catch(error => {
-      console.warn('Leave room API error:', error.message)
-    })
-  }
-}
-
 // --------------------------------------------------
 // COMMAND HANDLER
 // --------------------------------------------------
+
+case 'random': {
+  const entry = rooms.get(threadId)
+
+  if (!entry) {
+    await send(threadId, T.notInRoom, { replyTo })
+    break
+  }
+
+  if (!entry.ready) {
+    await send(threadId, T.notReady, { replyTo })
+    break
+  }
+
+  if (commandText.toLowerCase() === 'off') {
+    entry.randomMode = false
+
+    await send(
+      threadId,
+      '🔇 Random music mode disabled. Current song will finish.'
+    )
+
+    break
+  }
+
+  if (entry.randomMode) {
+    await send(
+      threadId,
+      '🎵 Random music is already enabled.'
+    )
+
+    break
+  }
+
+  entry.randomMode = true
+  entry.randomFailures = 0
+
+  await send(
+    threadId,
+    '🎵 Random music enabled! Bot will keep playing songs automatically.'
+  )
+
+  startNextTrack(threadId, entry).catch(error => {
+    console.error('Random music playback error:', error)
+  })
+
+  break
+}
 
 
 // --------------------------------------------------
