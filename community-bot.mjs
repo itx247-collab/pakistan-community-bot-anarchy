@@ -180,7 +180,7 @@ async function askAI(threadId, userId, question) {
     return 'AI is temporarily unavailable. Please try again.'
   }
 }
-import express from 'express'
+
 import OpenAI from 'openai'
 import { spawn } from 'node:child_process'
 
