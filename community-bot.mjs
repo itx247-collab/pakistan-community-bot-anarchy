@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import OpenAI from 'openai'
+import { Readable } from 'node:stream'
 
 // ----------------------------- CONFIG ---------------------------------------
 const API_BASE = 'https://api.anarchyapps.org/bot-api/v1'
