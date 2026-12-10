@@ -7,6 +7,7 @@ import crypto from 'node:crypto'
 const TOKEN = process.env.BOT_TOKEN
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY
 const BOT_LANG = process.env.BOT_LANG || 'en'
+const AI_MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini'
 
 const BASE = 'https://api.anarchyapps.org/bot-api/v1'
 const PREFIX = '!'
@@ -20,7 +21,7 @@ const openai = OPENAI_API_KEY
 const app = express()
 
 app.get('/', (req, res) => {
-  res.send('Bot is online')
+  res.send('Pakistan Community Bot is online')
 })
 
 app.get('/health', (req, res) => {
@@ -78,7 +79,6 @@ async function api(method, path, body) {
   })
 
   const text = await response.text()
-
   let data = {}
 
   try {
@@ -88,9 +88,7 @@ async function api(method, path, body) {
   }
 
   if (!response.ok) {
-    throw new Error(
-      `Anarchy API ${response.status}: ${text}`
-    )
+    throw new Error(`Anarchy API ${response.status}: ${text}`)
   }
 
   return data
@@ -141,13 +139,42 @@ async function askAI(threadId, userId, question) {
   }
 
   const key = `${threadId}:${userId}`
-
   let history = aiMemory.get(key) || []
 
   history.push({
     role: 'user',
     content: question
   })
+
+  history = history.slice(-10)
+
+  try {
+    const result = await openai.responses.create({
+      model: AI_MODEL,
+      instructions:
+        'You are a friendly assistant in Pakistan Community. ' +
+        'Answer quickly, clearly and naturally. ' +
+        'Default to English. Reply in Urdu or Roman Urdu ' +
+        'when the user asks. Avoid unnecessarily long answers.',
+      input: history
+    })
+
+    const answer =
+      result.output_text || 'Sorry, I could not answer that.'
+
+    history.push({
+      role: 'assistant',
+      content: answer
+    })
+
+    aiMemory.set(key, history.slice(-10))
+    return answer
+
+  } catch (error) {
+    console.error('OpenAI error:', error.message)
+    return 'AI is temporarily unavailable. Please try again.'
+  }
+}
 
   // Keep memory small for faster responses
   history = history.slice(-10)
