@@ -1,7 +1,6 @@
 {
   "name": "anarchy-community-bot",
   "version": "1.1.0",
-  "private": true,
   "type": "module",
   "scripts": {
     "start": "node community-bot.mjs"
@@ -10,6 +9,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@livekit/rtc-node": "^1.0.0"
+    "@livekit/rtc-node": "^1.0.0",
+    "openai": "^6.15.0"
   }
 }
