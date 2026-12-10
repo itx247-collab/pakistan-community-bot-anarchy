@@ -1,6 +1,8 @@
+
 {
-  "name": "anarchy-community-bot",
-  "version": "1.1.0",
+  "name": "noor-pakistan-community-bot",
+  "version": "2.0.0",
+  "private": true,
   "type": "module",
   "scripts": {
     "start": "node community-bot.mjs"
