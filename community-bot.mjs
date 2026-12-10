@@ -176,39 +176,6 @@ async function askAI(threadId, userId, question) {
   }
 }
 
-  // Keep memory small for faster responses
-  history = history.slice(-10)
-
-  try {
-    const result = await openai.responses.create({
-      model: 'gpt-6',
-      instructions:
-        'You are a friendly assistant in Pakistan Community. ' +
-        'Answer quickly, clearly and naturally. ' +
-        'Default to English. Reply in Urdu or Roman Urdu ' +
-        'when the user asks. Avoid unnecessarily long answers.',
-      input: history
-    })
-
-    const answer =
-      result.output_text || 'Sorry, I could not answer that.'
-
-    history.push({
-      role: 'assistant',
-      content: answer
-    })
-
-    aiMemory.set(key, history.slice(-10))
-
-    return answer
-
-  } catch (error) {
-    console.error('OpenAI error:', error.message)
-    return 'AI is temporarily unavailable. Please try again.'
-  }
-}
-
-
 /* ==================================================
    CONFIG
 ================================================== */
