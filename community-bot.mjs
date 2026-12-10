@@ -177,22 +177,6 @@ async function askAI(threadId, userId, question) {
 }
 
 /* ==================================================
-   CONFIG
-================================================== */
-
-const TOKEN = process.env.BOT_TOKEN
-const OPENAI_KEY = process.env.OPENAI_API_KEY
-const AI_MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini'
-
-const API = 'https://api.anarchyapps.org/bot-api/v1'
-
-if (!TOKEN) throw new Error('BOT_TOKEN is missing')
-
-const ai = OPENAI_KEY
-  ? new OpenAI({ apiKey: OPENAI_KEY })
-  : null
-
-/* ==================================================
    HEALTH SERVER
 ================================================== */
 
