@@ -981,6 +981,8 @@ async function resolveOnlineTrack(query) {
 // --------------------------------------------------
 
 async function joinRoom(threadId) {
+
+async function joinRoom(threadId) {
   if (rooms.has(threadId)) return
 
   lk ??= await import('@livekit/rtc-node')
@@ -1006,7 +1008,9 @@ async function joinRoom(threadId) {
     ff: null,
     queue: [],
     current: null,
-    starting: false
+    starting: false,
+    randomMode: false,
+    randomFailures: 0
   }
 
   rooms.set(threadId, entry)
@@ -1028,6 +1032,7 @@ async function joinRoom(threadId) {
     throw error
   }
 }
+
 
 // --------------------------------------------------
 // PUBLISH AUDIO
